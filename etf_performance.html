@@ -78,13 +78,14 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
 .etf-tbl .code{font-weight:700} .etf-tbl .nm{color:var(--txt2);margin-left:4px;font-size:12px}
 .etf-tbl .muted{color:var(--txt2)}
 .etf-tbl .more{display:none} .etf-tbl.show-more .more{display:table-cell}
+.etf-tbl .rngcol{background:rgba(74,158,255,.08)} .etf-tbl th.rngcol{color:var(--accent);white-space:nowrap}
 </style>
 </head>
 <body>
 
 <div class="hdr">
   <div class="hdr-title">ETF 績效比較</div>
-  <div class="hdr-time">資料更新：2026-11-29 14:09</div>
+  <div class="hdr-time">資料更新：2026-11-29 22:25</div>
 </div>
 
 <div class="chips-row" id="chipsRow"></div>
@@ -653,6 +654,7 @@ const TBL_COLS = [
   {k:'code', t:'ETF(代號)', cls:'l'},
   {k:'close', t:'收盤'},
   {k:'chg',  t:'漲跌幅',   pct:true},
+  {k:'rng',  t:'自訂區間', pct:true, cls:'rngcol'},   // 標題改顯示圖表目前的起訖日
   {k:'ytd',  t:'年初至今', pct:true},
   {k:'1m',   t:'近1月',    pct:true},
   {k:'3m',   t:'近1季',    pct:true},
@@ -666,6 +668,7 @@ const TBL_COLS = [
   {k:'listed', t:'上市日'},
 ];
 let tblSort = {k: 'code', dir: 1};
+let curPeriod = null;   // 與上方圖表同步的區間 {sd, ed, lbl}
 
 // 含息報酬（與圖表同一條 series）；上市晚於區間起點則回傳 null
 function retFor(etf, rng) {
@@ -678,6 +681,16 @@ function retFor(etf, rng) {
   if (rng === 'ytd') base = ytdBase(etf, sd);
   else if (sd >= s[0][0]) { const p = s.find(([d]) => d >= sd); base = p && p[1]; }
   return base ? (last / base - 1) * 100 : null;
+}
+// 圖表目前區間的含息報酬（算法同上方區間報酬列表）；上市晚於區間起點則回傳 null，避免拿不完整的期間比較
+function rngRet(etf) {
+  if (!curPeriod) return null;
+  const {sd, ed, lbl} = curPeriod, s = etf.series;
+  if (!s.length || s[0][0] > sd) return null;
+  const pts = s.filter(([d]) => d >= sd && d <= ed);
+  if (pts.length < 2) return null;
+  const base = (lbl === '年初至今' ? ytdBase(etf, sd) : null) ?? pts[0][1];
+  return (pts[pts.length - 1][1] / base - 1) * 100;
 }
 function cagrFor(etf) {
   const s = etf.series;
@@ -692,7 +705,7 @@ function fmtPct(v) {
 
 function renderTable() {
   const rows = ETF_DATA.filter(e => !e.is_index).map(e => {
-    const r = {etf: e, code: e.code, close: e.close, chg: e.chg, listed: e.listed, cagr: cagrFor(e)};
+    const r = {etf: e, code: e.code, close: e.close, chg: e.chg, listed: e.listed, cagr: cagrFor(e), rng: rngRet(e)};
     for (const k of ['ytd', '1m', '3m', '6m', '1y', '3y', '5y', '10y', 'all']) r[k] = retFor(e, k);
     return r;
   });
@@ -711,7 +724,8 @@ function renderTable() {
     const on = k === c.k;
     const cls = [c.cls, c.more && 'more', c.nosort && 'nosort', on && 'sorted'].filter(Boolean).join(' ');
     const ar = c.nosort ? '' : `<span class="ar">${on ? (dir > 0 ? '▲' : '▼') : '⇅'}</span>`;
-    return `<th class="${cls}" data-k="${c.k}">${c.t}${ar}</th>`;
+    const t = c.k === 'rng' && curPeriod ? `${fmt(curPeriod.sd).slice(2)}～${fmt(curPeriod.ed).slice(2)}` : c.t;
+    return `<th class="${cls}" data-k="${c.k}" title="${c.k === 'rng' ? '與上方圖表選的區間同步' : ''}">${t}${ar}</th>`;
   }).join('');
   document.getElementById('etfBody').innerHTML = rows.map((r, i) => '<tr>' + TBL_COLS.map(c => {
     const more = c.more ? ' more' : '';
@@ -724,7 +738,7 @@ function renderTable() {
       case 'code': return `<td class="l">${activeSet.has(r.code) ? `<span class="sw" style="background:${r.etf.color}"></span>` : ''}<span class="code">${r.code}</span><span class="nm">${r.etf.name}</span></td>`;
       case 'close': return `<td>${r.close ?? '—'}</td>`;
       case 'listed': return `<td>${fmt(r.listed)}</td>`;
-      default:     return `<td class="${more.trim()}">${fmtPct(r[c.k])}</td>`;
+      default:     return `<td class="${(more + ' ' + (c.cls || '')).trim()}">${fmtPct(r[c.k])}</td>`;
     }
   }).join('') + '</tr>').join('');
 }
@@ -777,6 +791,11 @@ function updateAll() {
   buildChart(sd, ed);
   drawNav();
   updatePeriod(sd, ed, RANGE_LABEL[activeRange]);
+  // 區間有變才重畫表格的「自訂區間」欄
+  if (!curPeriod || curPeriod.sd !== sd || curPeriod.ed !== ed) {
+    curPeriod = {sd, ed, lbl: RANGE_LABEL[activeRange]};
+    if (document.getElementById('etfBody')) renderTable();
+  }
 }
 
 /* ── 初始化 ───────────────────────────────────────────────────────── */
