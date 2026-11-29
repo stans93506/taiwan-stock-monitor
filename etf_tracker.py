@@ -2259,6 +2259,7 @@ def generate_etf_html(etf_results: dict[str, dict]) -> str:
   var S0=-999999999;
   var _hData=null, _hDTs={{}};
   var _hFundFilter=null, _hStockFilter=null, _hChangedOnly=true;
+  var _hFundBackY=null, _hStockBackY=null;   // 點選前的捲動位置，清除時捲回
 
   // ── format helpers ──
   function fA(v,hp){{
@@ -2499,6 +2500,7 @@ def generate_etf_html(etf_results: dict[str, dict]) -> str:
 
   // ── history filter functions ──
   window.etfHClickStock=function(code,name){{
+    _hStockBackY=window.scrollY;
     _hStockFilter=code; _hFundFilter=null;
     if(_hDTs['etfHStockTable']) _hDTs['etfHStockTable'].search(code).draw();
     $('#etfHStockFilterBar').removeClass('d-none');
@@ -2519,6 +2521,7 @@ def generate_etf_html(etf_results: dict[str, dict]) -> str:
   }};
 
   window.etfHClickFund=function(ec,en){{
+    _hFundBackY=window.scrollY;
     _hFundFilter=ec; _hStockFilter=null;
     if(_hDTs['etfHChangeTable']) _hDTs['etfHChangeTable'].order([[2,'desc']]).draw();
     $('#etfHChangeTitle').text('持股明細');
@@ -2544,6 +2547,7 @@ def generate_etf_html(etf_results: dict[str, dict]) -> str:
     $('#etfHClearFundBtn').addClass('d-none');
     $('#etfHChangedOnlyBtn').removeClass('d-none');
     $('#etfHSortHint').text('依變動估金額降冪排序；共 '+chg+' 筆變動');
+    if(_hFundBackY!==null){{ window.scrollTo({{top:_hFundBackY,behavior:'smooth'}}); _hFundBackY=null; }}
   }};
 
   window.etfHClearStock=function(){{
@@ -2558,6 +2562,7 @@ def generate_etf_html(etf_results: dict[str, dict]) -> str:
     $('#etfHClearStockBtn').addClass('d-none');
     $('#etfHChangedOnlyBtn').removeClass('d-none');
     $('#etfHSortHint').text('依變動估金額降冪排序；共 '+chg+' 筆變動');
+    if(_hStockBackY!==null){{ window.scrollTo({{top:_hStockBackY,behavior:'smooth'}}); _hStockBackY=null; }}
   }};
 
   window.etfHOnSearch=function(val){{

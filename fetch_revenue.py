@@ -5965,10 +5965,12 @@ $(document).ready(function() {{
 var _etfChangedOnly = true;
 var _etfFundFilter  = null;
 var _etfStockFilter = null;
+var _etfFundBackY = null, _etfStockBackY = null;   // 點選前的捲動位置，清除時捲回
 
 // ─── ETF 基金篩選函數（全域）───────────────────────────────────────────
 function filterEtfFund(code, name) {{
   if (!$.fn.DataTable.isDataTable('#etfChangeTable')) return;
+  _etfFundBackY = window.scrollY;
   _etfFundFilter = code;
   var dt = $('#etfChangeTable').DataTable();
   dt.order([[2,'desc']]).draw();   // 切換為比例降冪
@@ -6011,10 +6013,12 @@ function clearEtfFund() {{
   $('#etfClearFundBtn').addClass('d-none');
   $('#etfChangedOnlyBtn').removeClass('d-none');
   $('#etfSortHint').text('依變動估金額降冪排序；共 ' + changed + ' 筆變動');
+  if (_etfFundBackY !== null) {{ window.scrollTo({{top: _etfFundBackY, behavior: 'smooth'}}); _etfFundBackY = null; }}
 }}
 
 function filterEtfStock(code, name) {{
   if (!$.fn.DataTable.isDataTable('#etfChangeTable')) return;
+  _etfStockBackY = window.scrollY;
   _etfStockFilter = code;
   _etfFundFilter  = null;
 
@@ -6070,6 +6074,7 @@ function clearEtfStock() {{
   $('#etfClearStockBtn').addClass('d-none');
   $('#etfChangedOnlyBtn').removeClass('d-none');
   $('#etfSortHint').text('依變動估金額降冪排序；共 ' + changed + ' 筆變動');
+  if (_etfStockBackY !== null) {{ window.scrollTo({{top: _etfStockBackY, behavior: 'smooth'}}); _etfStockBackY = null; }}
 }}
 
 function onEtfStockInput(val) {{
