@@ -193,7 +193,7 @@
 <!-- 頂部導覽 -->
 <div class="top-nav">
   <span class="brand">📊 台股財務監測</span>
-  <span class="meta">更新：2026-11-29 22:08 ｜ 來源：公開資訊觀測站</span>
+  <span class="meta">更新：2026-11-29 22:36 ｜ 來源：公開資訊觀測站</span>
 </div>
 
 <!-- 分頁列 -->
@@ -6206,7 +6206,7 @@
 <div class="container-fluid px-3 py-2">
   <div class="d-flex align-items-center mb-2 gap-2 flex-wrap">
     <h5 class="mb-0">主動ETF持股追蹤</h5>
-    <small class="text-muted">更新：2026/11/27 22:08</small>
+    <small class="text-muted">更新：2026/11/27 22:36</small>
     <select id="etfDateSelect" class="form-select form-select-sm d-inline-block" style="width:auto;min-width:120px;background-color:#2a2a3e;color:#e0e0e0;border-color:#555" onchange="etfSelectDate(this.value)"><option value="1151127">115/11/27</option><option value="1151126">115/11/26</option><option value="1151125">115/11/25</option><option value="1151124">115/11/24</option><option value="1151123">115/11/23</option><option value="1151120">115/11/20</option><option value="1151119">115/11/19</option><option value="1151118">115/11/18</option><option value="1151117">115/11/17</option><option value="1151116">115/11/16</option><option value="1151113">115/11/13</option><option value="1151112">115/11/12</option><option value="1151111">115/11/11</option><option value="1151110">115/11/10</option><option value="1151109">115/11/09</option><option value="1151106">115/11/06</option><option value="1151105">115/11/05</option><option value="1151104">115/11/04</option><option value="1151103">115/11/03</option><option value="1151102">115/11/02</option><option value="1151030">115/10/30</option></select>
     
   </div>
@@ -6589,6 +6589,7 @@
   var S0=-999999999;
   var _hData=null, _hDTs={};
   var _hFundFilter=null, _hStockFilter=null, _hChangedOnly=true;
+  var _hFundBackY=null, _hStockBackY=null;   // 點選前的捲動位置，清除時捲回
 
   // ── format helpers ──
   function fA(v,hp){
@@ -6829,6 +6830,7 @@
 
   // ── history filter functions ──
   window.etfHClickStock=function(code,name){
+    _hStockBackY=window.scrollY;
     _hStockFilter=code; _hFundFilter=null;
     if(_hDTs['etfHStockTable']) _hDTs['etfHStockTable'].search(code).draw();
     $('#etfHStockFilterBar').removeClass('d-none');
@@ -6849,6 +6851,7 @@
   };
 
   window.etfHClickFund=function(ec,en){
+    _hFundBackY=window.scrollY;
     _hFundFilter=ec; _hStockFilter=null;
     if(_hDTs['etfHChangeTable']) _hDTs['etfHChangeTable'].order([[2,'desc']]).draw();
     $('#etfHChangeTitle').text('持股明細');
@@ -6874,6 +6877,7 @@
     $('#etfHClearFundBtn').addClass('d-none');
     $('#etfHChangedOnlyBtn').removeClass('d-none');
     $('#etfHSortHint').text('依變動估金額降冪排序；共 '+chg+' 筆變動');
+    if(_hFundBackY!==null){ window.scrollTo({top:_hFundBackY,behavior:'smooth'}); _hFundBackY=null; }
   };
 
   window.etfHClearStock=function(){
@@ -6888,6 +6892,7 @@
     $('#etfHClearStockBtn').addClass('d-none');
     $('#etfHChangedOnlyBtn').removeClass('d-none');
     $('#etfHSortHint').text('依變動估金額降冪排序；共 '+chg+' 筆變動');
+    if(_hStockBackY!==null){ window.scrollTo({top:_hStockBackY,behavior:'smooth'}); _hStockBackY=null; }
   };
 
   window.etfHOnSearch=function(val){
@@ -8886,10 +8891,12 @@ $(document).ready(function() {
 var _etfChangedOnly = true;
 var _etfFundFilter  = null;
 var _etfStockFilter = null;
+var _etfFundBackY = null, _etfStockBackY = null;   // 點選前的捲動位置，清除時捲回
 
 // ─── ETF 基金篩選函數（全域）───────────────────────────────────────────
 function filterEtfFund(code, name) {
   if (!$.fn.DataTable.isDataTable('#etfChangeTable')) return;
+  _etfFundBackY = window.scrollY;
   _etfFundFilter = code;
   var dt = $('#etfChangeTable').DataTable();
   dt.order([[2,'desc']]).draw();   // 切換為比例降冪
@@ -8932,10 +8939,12 @@ function clearEtfFund() {
   $('#etfClearFundBtn').addClass('d-none');
   $('#etfChangedOnlyBtn').removeClass('d-none');
   $('#etfSortHint').text('依變動估金額降冪排序；共 ' + changed + ' 筆變動');
+  if (_etfFundBackY !== null) { window.scrollTo({top: _etfFundBackY, behavior: 'smooth'}); _etfFundBackY = null; }
 }
 
 function filterEtfStock(code, name) {
   if (!$.fn.DataTable.isDataTable('#etfChangeTable')) return;
+  _etfStockBackY = window.scrollY;
   _etfStockFilter = code;
   _etfFundFilter  = null;
 
@@ -8991,6 +9000,7 @@ function clearEtfStock() {
   $('#etfClearStockBtn').addClass('d-none');
   $('#etfChangedOnlyBtn').removeClass('d-none');
   $('#etfSortHint').text('依變動估金額降冪排序；共 ' + changed + ' 筆變動');
+  if (_etfStockBackY !== null) { window.scrollTo({top: _etfStockBackY, behavior: 'smooth'}); _etfStockBackY = null; }
 }
 
 function onEtfStockInput(val) {
