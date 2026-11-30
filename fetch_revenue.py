@@ -3289,6 +3289,27 @@ def _trs_latest_vol():
     return _TRS_VOL
 
 
+_TRS_ISSUED = None
+_TRS_RATIO_PAT = re.compile(r"預定買回股份占公司已發行股份總數之比率\s*[(（]%[)）]\s*[:：]\s*約?\s*([\d.]+)")
+
+
+def _trs_issued_shares():
+    """上市＋上櫃已發行普通股數 {代碼: 股}（公告原文沒有比率時才用來估算），每次執行只抓一次"""
+    global _TRS_ISSUED
+    if _TRS_ISSUED is None:
+        _TRS_ISSUED = {}
+        for url, kc, kv in (("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "公司代號", "已發行普通股數或TDR原股發行股數"),
+                            ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "SecuritiesCompanyCode", "IssueShares")):
+            try:
+                for it in requests.get(url, headers={"Accept": "application/json"}, timeout=15, verify=False).json():
+                    v = str(it.get(kv, "")).replace(",", "").strip()
+                    if v.isdigit() and int(v) > 0:
+                        _TRS_ISSUED[str(it.get(kc, "")).strip()] = int(v)
+            except Exception as e:
+                print(f"  ⚠ 庫藏股已發行股數查詢失敗：{e}")
+    return _TRS_ISSUED
+
+
 def build_treasury_row(row):
     mkt   = row.get("市場", "")
     badge = "badge-sii" if mkt == "上市" else "badge-otc"
@@ -3303,6 +3324,18 @@ def build_treasury_row(row):
 
     planned = row.get("預定萬股")
     planned_cell = f"{round(planned * 10):,} 張" if planned is not None else "-"
+    # 佔股本比：優先用公告第 9 項（公司申報值）；舊資料沒存原文時用已發行股數估算（標 ≈）
+    raw_txt0 = row.get("原文")
+    m_ratio = _TRS_RATIO_PAT.search(raw_txt0) if isinstance(raw_txt0, str) else None
+    if m_ratio:
+        ratio_cell = f"<td data-order='{float(m_ratio[1])}'>{float(m_ratio[1]):.2f}%</td>"
+    else:
+        issued = _trs_issued_shares().get(str(row.get("股票代碼", "")))
+        if planned is not None and issued:
+            r_est = planned * 1e4 / issued * 100
+            ratio_cell = f"<td data-order='{r_est}' title='依已發行股數估算'>≈{r_est:.2f}%</td>"
+        else:
+            ratio_cell = "<td data-order='-1'>-</td>"
     vol = _trs_latest_vol()[1].get(str(row.get("股票代碼", "")))
     vol_cell = (f"<td data-order='{vol}'>{vol:,} 張</td>" if vol is not None
                 else "<td data-order='-1'>-</td>")
@@ -3353,6 +3386,7 @@ def build_treasury_row(row):
         f"<td>{ann_disp}</td>"
         f"<td>{purpose_cell}</td>"
         f"<td>{planned_cell}</td>"
+        f"{ratio_cell}"
         f"{vol_cell}"
         f"<td>{price_cell}</td>"
         f"<td>{period_cell}</td>"
@@ -5658,7 +5692,7 @@ $(document).ready(function() {{
               : '執行中<span style="font-weight:400;margin-left:.5rem;">'+cnt+' 筆</span>';
             var bg  = g==='0' ? '#fff3d6' : '#f0f8ff';
             var bdr = g==='0' ? '#e65c00' : '#1f6feb';
-            $(rows[i]).before('<tr class="group-sep"><td colspan="12" style="background:'+bg+';border-top:2px solid '+bdr+';font-weight:600;font-size:.82rem;padding:.4rem 1rem;">'+label+'</td></tr>');
+            $(rows[i]).before('<tr class="group-sep"><td colspan="13" style="background:'+bg+';border-top:2px solid '+bdr+';font-weight:600;font-size:.82rem;padding:.4rem 1rem;">'+label+'</td></tr>');
             last = g;
           }}
         }});
@@ -6617,7 +6651,7 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
         TRS_THEAD = f"""<thead><tr>
               <th style='display:none'></th>
               <th>市場</th><th>代碼</th><th>名稱</th><th>公告時間</th>
-              <th>目的</th><th title="1張=1000股">預定(張)</th><th title="最近一個交易日的成交量">當日量{('（' + _trs_latest_vol()[0] + '）') if _trs_latest_vol()[0] else ''}</th><th>價格區間</th><th>期間</th><th>進度</th><th>決議日</th>
+              <th>目的</th><th title="1張=1000股">預定(張)</th><th title="預定買回股數占已發行股份比率；取自公告，≈ 為依已發行股數估算">佔股本比</th><th title="最近一個交易日的成交量">當日量{('（' + _trs_latest_vol()[0] + '）') if _trs_latest_vol()[0] else ''}</th><th>價格區間</th><th>期間</th><th>進度</th><th>決議日</th>
             </tr></thead>"""
 
         # ① 市場未反映：獨立小卡片（不套 DataTables，行數少）
