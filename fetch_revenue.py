@@ -3372,6 +3372,16 @@ def build_treasury_row(row):
         ann_disp = f"<span class='badge-unreact'>未反映</span> {ann_disp}"
 
     group = "0" if after else "1"
+    # 排序用的數值（顯示文字含「張」「~」等，直接排會變成字串排序）
+    ann_key = f"{ann_d}{ann_t}"
+    period_key = ""
+    if start and ann_d.isdigit():
+        try:
+            sm, sd_ = map(int, start.split("/"))
+            sy = int(ann_d[:3]) + (1 if sm < int(ann_d[3:5]) else 0)   # 跨年：起日月份小於公告月份 → 隔年
+            period_key = f"{sy:03d}{sm:02d}{sd_:02d}"
+        except ValueError:
+            pass
     _log_ann("庫藏股", row, None, f"{ann_d}{ann_t}")   # 庫藏股無 AI 評分
     # 有公告原文才可點開（舊 cache 沒存原文）
     raw_txt = row.get("原文")
@@ -3383,15 +3393,15 @@ def build_treasury_row(row):
         f"<td><span class='badge {badge}'>{mkt}</span></td>"
         f"<td><b style='color:#4fc3f7'>{row.get('股票代碼','')}</b></td>"
         f"<td>{row.get('公司名稱','')}</td>"
-        f"<td>{ann_disp}</td>"
+        f"<td data-order='{ann_key}'>{ann_disp}</td>"
         f"<td>{purpose_cell}</td>"
-        f"<td>{planned_cell}</td>"
+        f"<td data-order='{planned * 1e4 if planned is not None else -1}'>{planned_cell}</td>"
         f"{ratio_cell}"
         f"{vol_cell}"
-        f"<td>{price_cell}</td>"
-        f"<td>{period_cell}</td>"
-        f"<td>{prog_cell}</td>"
-        f"<td>{row.get('決議日','')}</td>"
+        f"<td data-order='{lo if lo is not None else (hi if hi is not None else -1)}'>{price_cell}</td>"
+        f"<td data-order='{period_key}'>{period_cell}</td>"
+        f"<td data-order='{progress if progress is not None else -1}'>{prog_cell}</td>"
+        f"<td data-order='{ann_key}'>{row.get('決議日','')}</td>"
         f"</tr>"
     )
 
@@ -5219,7 +5229,7 @@ function switchTab(id, btn) {{
   }}
   if (id === 'rev')      {{ _adj('#revTable'); }}
   if (id === 'qtr')      {{ _adj('#qtrTable'); }}
-  if (id === 'treasury') {{ _adj('#trsTable'); }}
+  if (id === 'treasury') {{ _adj('#trsTable'); _adj('#trsUnreactTable'); }}
   if (id === 'monthly')  {{ _adj('#monthlyTable'); }}
   if (id === 'event')    {{ _adj('#eventTable'); }}
   if (id === 'etf')      {{ _adj('#etfStockTable'); _adj('#etfChangeTable'); _adj('#etfFundTable'); }}
@@ -5672,6 +5682,7 @@ $(document).ready(function() {{
     var trsT = $('#trsTable').DataTable({{
       paging: false, fixedHeader: true,
       order: [[0,'asc'],[4,'desc']],
+      orderFixed: {{ pre: [[0,'asc']] }},   // 點欄位排序時仍維持分組
       columnDefs: [
         {{ targets:0, visible:false, searchable:false }},
         {{ targets:6, className:'dt-center' }}
@@ -5699,6 +5710,13 @@ $(document).ready(function() {{
       }}
     }});
     $('#trsMkt').on('change', function(){{ trsT.column(1).search(this.value).draw(); }});
+    // 市場未反映小表：也可點欄位排序（不分頁、不搜尋）
+    if($('#trsUnreactTable').length) {{
+      $('#trsUnreactTable').DataTable({{
+        paging:false, searching:false, info:false, order:[[4,'desc']],
+        columnDefs:[{{ targets:0, visible:false }}]
+      }});
+    }}
     $('#trsReset').on('click', function(){{ $('#trsMkt').val(''); trsT.column(1).search('').draw(); }});
   }}
 
@@ -6663,7 +6681,7 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
                 市場未反映（{today_disp} 新公告）（{len(df_unreact_rows)} 筆）
               </div>
               <div class='table-responsive'>
-              <table class='table table-hover mb-0 w-100'>
+              <table id='trsUnreactTable' class='table table-hover mb-0 w-100'>
                 {TRS_THEAD}
                 <tbody>{unreact_rows_html}</tbody>
               </table></div></div>"""
