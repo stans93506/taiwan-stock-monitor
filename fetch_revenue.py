@@ -3270,6 +3270,25 @@ def fetch_treasury_stock() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+_TRS_VOL = None
+
+
+def _trs_latest_vol():
+    """最近一個交易日各股成交量（張），取自 price_data；回傳 (日期 'MM/DD', {代碼: 張})"""
+    global _TRS_VOL
+    if _TRS_VOL is None:
+        _TRS_VOL = ("", {})
+        try:
+            days = new_high._day_files()
+            if days:
+                d = days[-1]
+                data = json.loads((new_high.PRICE_DIR / f"{d}.json").read_text(encoding="utf-8"))
+                _TRS_VOL = (f"{d[4:6]}/{d[6:]}", {c: v[5] for c, v in data.items() if len(v) >= 6})
+        except Exception as e:
+            print(f"  ⚠ 庫藏股當日量讀取失敗：{e}")
+    return _TRS_VOL
+
+
 def build_treasury_row(row):
     mkt   = row.get("市場", "")
     badge = "badge-sii" if mkt == "上市" else "badge-otc"
@@ -3284,6 +3303,9 @@ def build_treasury_row(row):
 
     planned = row.get("預定萬股")
     planned_cell = f"{round(planned * 10):,} 張" if planned is not None else "-"
+    vol = _trs_latest_vol()[1].get(str(row.get("股票代碼", "")))
+    vol_cell = (f"<td data-order='{vol}'>{vol:,} 張</td>" if vol is not None
+                else "<td data-order='-1'>-</td>")
 
     lo, hi = row.get("價格下限"), row.get("價格上限")
     if lo is not None and hi is not None:
@@ -3331,6 +3353,7 @@ def build_treasury_row(row):
         f"<td>{ann_disp}</td>"
         f"<td>{purpose_cell}</td>"
         f"<td>{planned_cell}</td>"
+        f"{vol_cell}"
         f"<td>{price_cell}</td>"
         f"<td>{period_cell}</td>"
         f"<td>{prog_cell}</td>"
@@ -5635,7 +5658,7 @@ $(document).ready(function() {{
               : '執行中<span style="font-weight:400;margin-left:.5rem;">'+cnt+' 筆</span>';
             var bg  = g==='0' ? '#fff3d6' : '#f0f8ff';
             var bdr = g==='0' ? '#e65c00' : '#1f6feb';
-            $(rows[i]).before('<tr class="group-sep"><td colspan="11" style="background:'+bg+';border-top:2px solid '+bdr+';font-weight:600;font-size:.82rem;padding:.4rem 1rem;">'+label+'</td></tr>');
+            $(rows[i]).before('<tr class="group-sep"><td colspan="12" style="background:'+bg+';border-top:2px solid '+bdr+';font-weight:600;font-size:.82rem;padding:.4rem 1rem;">'+label+'</td></tr>');
             last = g;
           }}
         }});
@@ -6591,10 +6614,10 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
             df_trs["狀態"].isin(["執行中", "未開始"]) & ~df_trs["未反映"]
         ].sort_values("_排序鍵", ascending=False)
 
-        TRS_THEAD = """<thead><tr>
+        TRS_THEAD = f"""<thead><tr>
               <th style='display:none'></th>
               <th>市場</th><th>代碼</th><th>名稱</th><th>公告時間</th>
-              <th>目的</th><th title="1張=1000股">預定(張)</th><th>價格區間</th><th>期間</th><th>進度</th><th>決議日</th>
+              <th>目的</th><th title="1張=1000股">預定(張)</th><th title="最近一個交易日的成交量">當日量{('（' + _trs_latest_vol()[0] + '）') if _trs_latest_vol()[0] else ''}</th><th>價格區間</th><th>期間</th><th>進度</th><th>決議日</th>
             </tr></thead>"""
 
         # ① 市場未反映：獨立小卡片（不套 DataTables，行數少）
