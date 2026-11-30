@@ -3274,7 +3274,7 @@ _TRS_VOL = None
 
 
 def _trs_latest_vol():
-    """最近一個交易日各股成交量（張），取自 price_data；回傳 (日期 'MM/DD', {代碼: 張})"""
+    """最近一個交易日各股成交量（張）與收盤價，取自 price_data；回傳 (日期 'MM/DD', {代碼: (張, 收盤)})"""
     global _TRS_VOL
     if _TRS_VOL is None:
         _TRS_VOL = ("", {})
@@ -3283,7 +3283,7 @@ def _trs_latest_vol():
             if days:
                 d = days[-1]
                 data = json.loads((new_high.PRICE_DIR / f"{d}.json").read_text(encoding="utf-8"))
-                _TRS_VOL = (f"{d[4:6]}/{d[6:]}", {c: v[5] for c, v in data.items() if len(v) >= 6})
+                _TRS_VOL = (f"{d[4:6]}/{d[6:]}", {c: (v[5], v[0]) for c, v in data.items() if len(v) >= 6})
         except Exception as e:
             print(f"  ⚠ 庫藏股當日量讀取失敗：{e}")
     return _TRS_VOL
@@ -3336,9 +3336,15 @@ def build_treasury_row(row):
             ratio_cell = f"<td data-order='{r_est}' title='依已發行股數估算'>≈{r_est:.2f}%</td>"
         else:
             ratio_cell = "<td data-order='-1'>-</td>"
-    vol = _trs_latest_vol()[1].get(str(row.get("股票代碼", "")))
-    vol_cell = (f"<td data-order='{vol}'>{vol:,} 張</td>" if vol is not None
-                else "<td data-order='-1'>-</td>")
+    vq = _trs_latest_vol()[1].get(str(row.get("股票代碼", "")))
+    if vq is not None:
+        vol, close = vq
+        amt = vol * 1000 * close   # 成交金額以收盤價估算
+        amt_s = f"{amt / 1e4:,.0f} 萬"
+        vol_cell = (f"<td data-order='{vol}' title='成交金額＝成交張數×1000×收盤價 {close}'>"
+                    f"{vol:,} 張<span style='color:var(--muted,#8a8f9c);font-size:.82em'>（{amt_s}）</span></td>")
+    else:
+        vol_cell = "<td data-order='-1'>-</td>"
 
     lo, hi = row.get("價格下限"), row.get("價格上限")
     if lo is not None and hi is not None:
