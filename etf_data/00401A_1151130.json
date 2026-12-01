@@ -3,7 +3,7 @@
   "etf_name": "主動摩根台灣鑫收",
   "date": "115/11/30",
   "nav_per_unit": 11.49,
-  "nav_total": 4312153891.0,
+  "nav_total": 4393084000.0,
   "units": 375395000.0,
   "holdings": [
     {
@@ -337,5 +337,5 @@
       "weight": 0.0149
     }
   ],
-  "fetch_time": "16:16"
+  "fetch_time": "16:46"
 }
