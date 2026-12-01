@@ -175,15 +175,15 @@
       "weight": 0.79
     },
     {
-      "code": "5434",
-      "name": "崇越",
-      "shares": 50000,
-      "weight": 0.74
-    },
-    {
       "code": "2303",
       "name": "聯電",
       "shares": 240000,
+      "weight": 0.74
+    },
+    {
+      "code": "5434",
+      "name": "崇越",
+      "shares": 50000,
       "weight": 0.74
     },
     {
@@ -217,5 +217,5 @@
       "weight": 0.31
     }
   ],
-  "fetch_time": "08:50"
+  "fetch_time": "09:40"
 }
