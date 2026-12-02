@@ -151,15 +151,15 @@
       "weight": 0.84
     },
     {
-      "code": "6669",
-      "name": "緯穎",
-      "shares": 15000,
-      "weight": 0.82
-    },
-    {
       "code": "2382",
       "name": "廣達",
       "shares": 90000,
+      "weight": 0.82
+    },
+    {
+      "code": "6669",
+      "name": "緯穎",
+      "shares": 15000,
       "weight": 0.82
     },
     {
@@ -205,5 +205,5 @@
       "weight": 0.33
     }
   ],
-  "fetch_time": "14:10"
+  "fetch_time": "14:42"
 }
