@@ -105,7 +105,7 @@ def _fetch_txo(cache: dict) -> None:
     series = {}
     for x in rows:
         sid = x["到期月份(週別)"].strip()
-        if not re.fullmatch(r"\d{6}[WF]\d", sid):   # 只要週三（W）、週五（F）週選
+        if not re.fullmatch(r"\d{6}([WF]\d)?", sid):   # 週三（W）、週五（F）週選與月選
             continue
         exp = x["契約到期日"].strip()
         exp = f"{exp[:4]}-{exp[4:6]}-{exp[6:8]}"
@@ -128,10 +128,10 @@ def _fetch_txo(cache: dict) -> None:
         if not below or not above:
             continue
         b, a = max(below, key=lambda k: P[k]), max(above, key=lambda k: C[k])
-        txo[sid] = {"exp": s["exp"], "kind": "週三" if "W" in sid else "週五", "data": data_date, "F": round(F),
+        txo[sid] = {"exp": s["exp"], "kind": "週三週選" if "W" in sid else "週五週選" if "F" in sid else f"{int(sid[4:])}月月選", "data": data_date, "F": round(F),
                     "put_k": int(b), "put_oi": P[b], "call_k": int(a), "call_oi": C[a],
                     "put_tot": sum(P.values()), "call_tot": sum(C.values())}
-    print(f"  [行事曆] 週選未平倉（{data_date}）：{', '.join(sorted(series))}")
+    print(f"  [行事曆] 選擇權未平倉（{data_date}）：{', '.join(sorted(series))}")
 
 
 def _fetch_bls(cache: dict) -> None:
@@ -367,9 +367,9 @@ def build_events() -> list[dict]:
             f"美東 {f['et'].month}/{f['et'].day} {slot[1]}；ForexFactory 本週高重要性事件", "confirmed",
             **{k: f[k] for k in ("fc", "prev") if f[k]})
 
-    # 週選結算：支撐（下方賣權最多）／壓力（上方買權最多）
+    # 週選／月選結算：支撐（下方賣權最多）／壓力（上方買權最多）
     for sid, o in cache.get("txo", {}).items():
-        add(date.fromisoformat(o["exp"]), "13:30", "txo", f"{o['kind']}週選結算",
+        add(date.fromisoformat(o["exp"]), "13:30", "txo", f"{o['kind']}結算",
             f"{sid}｜資料日 {o['data'][5:].replace('-', '/')}；推算價位 {o['F']:,}；"
             f"下方（推算價位往下 6% 內）賣權未平倉最多 {o['put_k']:,}（{o['put_oi']:,} 口），"
             f"上方（往上 6% 內）買權未平倉最多 {o['call_k']:,}（{o['call_oi']:,} 口）；"
@@ -454,7 +454,7 @@ def generate_html() -> str:
 <script>
 (function(){{
   var EV = {data};
-  var CAT = {{us:['美國數據','#fb8c00'], fomc:['FOMC','#ff6b6b'], settle:['期貨結算','#c792ea'], txo:['週選','#26c6da'],
+  var CAT = {{us:['美國數據','#fb8c00'], fomc:['FOMC','#ff6b6b'], settle:['期貨結算','#c792ea'], txo:['選擇權','#26c6da'],
              tw:['台股法說','#4fc3f7'], earn:['美股財報','#4caf50'], extra:['其他','#9aa0aa']}};
   var ST = {{confirmed:['已確認','#1f6f43'], corrected:['已更正','#8a5a00'], est:['預估','#444']}};
   var on = {{}}; Object.keys(CAT).forEach(function(k){{ on[k] = true; }});
