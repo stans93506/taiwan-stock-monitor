@@ -3270,23 +3270,30 @@ def fetch_treasury_stock() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-_TRS_VOL = None
+_TRS_VOL_DAYS = {}   # price_data 日檔快取 {YYYYMMDD: {代碼: [收盤, 昨收, 開, 高, 低, 量]}}
 
 
-def _trs_latest_vol():
-    """最近一個交易日各股成交量（張）與收盤價，取自 price_data；回傳 (日期 'MM/DD', {代碼: (張, 收盤)})"""
-    global _TRS_VOL
-    if _TRS_VOL is None:
-        _TRS_VOL = ("", {})
-        try:
-            days = new_high._day_files()
-            if days:
-                d = days[-1]
-                data = json.loads((new_high.PRICE_DIR / f"{d}.json").read_text(encoding="utf-8"))
-                _TRS_VOL = (f"{d[4:6]}/{d[6:]}", {c: (v[5], v[0]) for c, v in data.items() if len(v) >= 6})
-        except Exception as e:
-            print(f"  ⚠ 庫藏股當日量讀取失敗：{e}")
-    return _TRS_VOL
+def _trs_vol_on(ann_roc: str):
+    """公告日當天的成交量與收盤價（公告日非交易日則用前一個交易日），取自 price_data；
+    回傳 (日期 'MM/DD', {代碼: (張, 收盤)})；當天行情尚未存檔或超出保留範圍回傳 None"""
+    try:
+        target = f"{int(ann_roc[:3]) + 1911}{ann_roc[3:7]}"
+        all_days = new_high._day_files()
+        if not all_days or target < all_days[0]:
+            return None   # 超出 price_data 保留範圍
+        if target > all_days[-1]:
+            # 公告日比最新存檔日晚：週末公告可沿用週五，平日則代表當天行情還沒存
+            t = datetime.strptime(target, "%Y%m%d")
+            if t.weekday() < 5 or (t - datetime.strptime(all_days[-1], "%Y%m%d")).days > 2:
+                return None
+        d = max(x for x in all_days if x <= target)
+        if d not in _TRS_VOL_DAYS:
+            data = json.loads((new_high.PRICE_DIR / f"{d}.json").read_text(encoding="utf-8"))
+            _TRS_VOL_DAYS[d] = {c: (v[5], v[0]) for c, v in data.items() if len(v) >= 6}
+        return f"{d[4:6]}/{d[6:]}", _TRS_VOL_DAYS[d]
+    except Exception as e:
+        print(f"  ⚠ 庫藏股公告日成交量讀取失敗：{e}")
+        return None
 
 
 _TRS_ISSUED = None
@@ -3340,12 +3347,13 @@ def build_treasury_row(row):
                           f"≈{r_est:.2f}%</td>")
         else:
             ratio_cell = "<td data-order='-1'>-</td>"
-    vq = _trs_latest_vol()[1].get(str(row.get("股票代碼", "")))
+    vday = _trs_vol_on(str(row.get("公告日期", "")).zfill(7))
+    vq = vday[1].get(str(row.get("股票代碼", ""))) if vday else None
     if vq is not None:
         vol, close = vq
         amt = vol * 1000 * close   # 成交金額以收盤價估算
         amt_s = f"{amt / 1e4:,.0f} 萬"
-        vol_cell = (f"<td data-order='{vol}' title='成交金額＝成交張數×1000×收盤價 {close}'>"
+        vol_cell = (f"<td data-order='{vol}' title='{vday[0]} 成交量；成交金額＝成交張數×1000×收盤價 {close}'>"
                     f"{vol:,} 張<span style='color:{'#ff6b6b' if amt < 300e4 else 'var(--muted,#8a8f9c)'};"
                     f"font-size:.82em'>（{amt_s}）</span></td>")
     else:
@@ -6680,7 +6688,7 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
         TRS_THEAD = f"""<thead><tr>
               <th style='display:none'></th>
               <th>市場</th><th>代碼</th><th>名稱</th><th>公告時間</th>
-              <th>目的</th><th title="1張=1000股">預定(張)</th><th title="預定買回股數占已發行股份比率；取自公告，≈ 為依已發行股數估算">佔股本比</th><th title="最近一個交易日的成交量">當日量{('（' + _trs_latest_vol()[0] + '）') if _trs_latest_vol()[0] else ''}</th><th>價格區間</th><th>期間</th><th>進度</th><th>決議日</th>
+              <th>目的</th><th title="1張=1000股">預定(張)</th><th title="預定買回股數占已發行股份比率；取自公告，≈ 為依已發行股數估算">佔股本比</th><th title="公告日當天的成交量（公告日非交易日則為前一個交易日）">當日量（公告日）</th><th>價格區間</th><th>期間</th><th>進度</th><th>決議日</th>
             </tr></thead>"""
 
         # ① 市場未反映：獨立小卡片（不套 DataTables，行數少）
