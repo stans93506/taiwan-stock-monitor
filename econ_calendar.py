@@ -73,6 +73,67 @@ def _fetch_ff(cache: dict) -> None:
 BLS_SERIES = {"NFP": "CES0000000001", "CPI": "CUSR0000SA0", "PPI": "WPSFD4"}
 
 
+def _fetch_txo(cache: dict) -> None:
+    """期交所「選擇權每日交易行情」：取最近一個交易日的台指選擇權，算各週選的支撐／壓力
+    推算價位＝買賣權平價（買權、賣權結算價最接近的履約價 K，K＋買權結算價−賣權結算價）；
+    支撐＝推算價位往下 6% 內賣權未平倉最多的履約價，壓力＝往上 6% 內買權未平倉最多的履約價"""
+    import csv, io
+    rows = None
+    d = date.today()
+    for _ in range(7):   # 今天的資料可能還沒出，往前找最近一個有資料的交易日
+        r = requests.post("https://www.taifex.com.tw/cht/3/optDataDown", headers=_UA, timeout=60,
+                          data={"down_type": 1, "commodity_id": "TXO", "commodity_id2": "",
+                                "queryStartDate": d.strftime("%Y/%m/%d"), "queryEndDate": d.strftime("%Y/%m/%d")})
+        t = r.content.decode("cp950", "replace")
+        if t.startswith("交易日期"):
+            rows = [x for x in csv.DictReader(io.StringIO(t)) if x.get("交易時段") == "一般"]
+            if rows:
+                break
+        d -= timedelta(days=1)
+        time.sleep(1)
+    if not rows:
+        print("  [行事曆] ⚠ 期交所選擇權資料抓不到")
+        return
+    data_date = d.isoformat()
+
+    def f(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+
+    series = {}
+    for x in rows:
+        sid = x["到期月份(週別)"].strip()
+        if not re.fullmatch(r"\d{6}[WF]\d", sid):   # 只要週三（W）、週五（F）週選
+            continue
+        exp = x["契約到期日"].strip()
+        exp = f"{exp[:4]}-{exp[4:6]}-{exp[6:8]}"
+        if exp <= data_date:   # 當天結算的不再更新，保留結算前一天的數字
+            continue
+        s = series.setdefault(sid, {"exp": exp, "oi": {"買權": {}, "賣權": {}}, "st": {"買權": {}, "賣權": {}}})
+        k = f(x["履約價"])
+        s["oi"][x["買賣權"]][k] = int(f(x["未沖銷契約數"]) or 0)
+        s["st"][x["買賣權"]][k] = f(x["結算價"])
+    txo = cache.setdefault("txo", {})
+    for sid, s in series.items():
+        C, P = s["oi"]["買權"], s["oi"]["賣權"]
+        ks = [k for k, v in s["st"]["買權"].items() if v and s["st"]["賣權"].get(k)]
+        if not ks or not C or not P:
+            continue
+        k0 = min(ks, key=lambda k: abs(s["st"]["買權"][k] - s["st"]["賣權"][k]))
+        F = k0 + s["st"]["買權"][k0] - s["st"]["賣權"][k0]
+        below = [k for k in P if F * 0.94 <= k <= F and P[k] > 0]
+        above = [k for k in C if F <= k <= F * 1.06 and C[k] > 0]
+        if not below or not above:
+            continue
+        b, a = max(below, key=lambda k: P[k]), max(above, key=lambda k: C[k])
+        txo[sid] = {"exp": s["exp"], "kind": "週三" if "W" in sid else "週五", "data": data_date, "F": round(F),
+                    "put_k": int(b), "put_oi": P[b], "call_k": int(a), "call_oi": C[a],
+                    "put_tot": sum(P.values()), "call_tot": sum(C.values())}
+    print(f"  [行事曆] 週選未平倉（{data_date}）：{', '.join(sorted(series))}")
+
+
 def _fetch_bls(cache: dict) -> None:
     r = requests.post("https://api.bls.gov/publicAPI/v1/timeseries/data/", headers=_UA, timeout=30,
                       json={"seriesid": list(BLS_SERIES.values())}).json()
@@ -193,6 +254,7 @@ def update() -> None:
     recent = any(s["key"] in BLS_SERIES and 0 <= (today - date.fromisoformat(s["date"])).days <= 3
                  for s in manual.get("us_data", []))
     jobs.append(("bls", 1 if recent else 24, lambda: _fetch_bls(cache)))
+    jobs.append(("txo", 3, lambda: _fetch_txo(cache)))
     for key, hours, fn in jobs:
         if not _stale(cache, key, hours):
             continue
@@ -206,6 +268,7 @@ def update() -> None:
     # 法說會只留近 4 個月
     keep = (today - timedelta(days=100)).strftime("%Y-%m")
     cache["mops"] = {k: v for k, v in cache.get("mops", {}).items() if k >= keep}
+    cache["txo"] = {k: v for k, v in cache.get("txo", {}).items() if v["exp"][:7] >= keep}
     cache["earn"] = {tk: [e for e in (v if isinstance(v, list) else [v]) if e["date"][:7] >= keep]
                      for tk, v in cache.get("earn", {}).items()}
     CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -304,6 +367,16 @@ def build_events() -> list[dict]:
             f"美東 {f['et'].month}/{f['et'].day} {slot[1]}；ForexFactory 本週高重要性事件", "confirmed",
             **{k: f[k] for k in ("fc", "prev") if f[k]})
 
+    # 週選結算：支撐（下方賣權最多）／壓力（上方買權最多）
+    for sid, o in cache.get("txo", {}).items():
+        add(date.fromisoformat(o["exp"]), "13:30", "txo", f"{o['kind']}週選結算",
+            f"{sid}｜資料日 {o['data'][5:].replace('-', '/')}；推算價位 {o['F']:,}；"
+            f"下方（推算價位往下 6% 內）賣權未平倉最多 {o['put_k']:,}（{o['put_oi']:,} 口），"
+            f"上方（往上 6% 內）買權未平倉最多 {o['call_k']:,}（{o['call_oi']:,} 口）；"
+            f"賣權共 {o['put_tot']:,} 口、買權共 {o['call_tot']:,} 口，"
+            f"Put/Call {o['put_tot'] / o['call_tot'] * 100:.1f}%；資料來源：期交所選擇權每日交易行情",
+            info=f"支撐 {o['put_k']:,}（{o['put_oi']:,}口）｜壓力 {o['call_k']:,}（{o['call_oi']:,}口）")
+
     # 台指期結算
     for d in _settlement_days(set(cache.get("holidays", [])), start, end):
         add(d, "13:30", "settle", "台指期結算", "台指期／台指選擇權月結算（每月第三個星期三，遇休市順延）")
@@ -381,7 +454,7 @@ def generate_html() -> str:
 <script>
 (function(){{
   var EV = {data};
-  var CAT = {{us:['美國數據','#fb8c00'], fomc:['FOMC','#ff6b6b'], settle:['期貨結算','#c792ea'],
+  var CAT = {{us:['美國數據','#fb8c00'], fomc:['FOMC','#ff6b6b'], settle:['期貨結算','#c792ea'], txo:['週選','#26c6da'],
              tw:['台股法說','#4fc3f7'], earn:['美股財報','#4caf50'], extra:['其他','#9aa0aa']}};
   var ST = {{confirmed:['已確認','#1f6f43'], corrected:['已更正','#8a5a00'], est:['預估','#444']}};
   var on = {{}}; Object.keys(CAT).forEach(function(k){{ on[k] = true; }});
@@ -399,6 +472,7 @@ def generate_html() -> str:
     var p = [];
     if (e.fc) p.push('預估 ' + esc(e.fc));
     if (e.prev) p.push('前值 ' + esc(e.prev));
+    if (e.info) p.push(esc(e.info));
     if (e.act) p.push('公布 <b style="color:' + (e.cmp === '高於預期' ? '#ff6b6b' : e.cmp === '低於預期' ? '#4caf50' : 'inherit') + '">' + esc(e.act) + '</b>');
     return p.length ? '<span class="cal-val">' + p.join(sep) + '</span>' : '';
   }}
@@ -427,7 +501,7 @@ def generate_html() -> str:
     box.style.display = 'block';
     box.innerHTML = '<b style="color:'+CAT[e.cat][1]+'">'+CAT[e.cat][0]+'</b>　'+e.d.replace(/-/g,'/')+' '+esc(e.t)
       + '　<b>'+esc(e.title)+'</b>' + (ST[e.st] ? '<span class="cal-badge" style="background:'+ST[e.st][1]+'">'+ST[e.st][0]+'</span>' : '')
-      + (e.fc || e.prev || e.act ? '<div style="margin-top:.3rem">' + vals(e, '　') + (e.cmp ? '　（' + e.cmp + '）' : '') + '</div>' : '')
+      + (e.fc || e.prev || e.act || e.info ? '<div style="margin-top:.3rem">' + vals(e, '　') + (e.cmp ? '　（' + e.cmp + '）' : '') + '</div>' : '')
       + '<div class="cal-note" style="margin-top:.3rem">'+esc(e.note)+'</div>';
   }});
   document.getElementById('calFilters').addEventListener('change', function(ev){{ on[ev.target.dataset.cat] = ev.target.checked; render(); }});
