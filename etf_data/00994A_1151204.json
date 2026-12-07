@@ -193,15 +193,15 @@
       "weight": 0.42
     },
     {
-      "code": "3081",
-      "name": "聯亞",
-      "shares": 6000,
-      "weight": 0.33
-    },
-    {
       "code": "3167",
       "name": "大量",
       "shares": 14000,
+      "weight": 0.33
+    },
+    {
+      "code": "3081",
+      "name": "聯亞",
+      "shares": 6000,
       "weight": 0.33
     },
     {
@@ -211,5 +211,5 @@
       "weight": 0.18
     }
   ],
-  "fetch_time": "16:09"
+  "fetch_time": "16:39"
 }
