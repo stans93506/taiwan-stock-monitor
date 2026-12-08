@@ -8605,6 +8605,8 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
     if df_qtr is not None and not df_qtr.empty:
         def _nv(v):
             return None if (v is None or (isinstance(v, float) and pd.isna(v))) else v
+        _mth_prev_cum = load_qtr_cum_cache()   # 上期累計金額（prev_data 沒有時用）
+        _mth_single_n = 0
         for _, _r in df_qtr.iterrows():
             _c = str(_r.get("股票代碼", "")).strip()
             _season = str(_r.get("季度", "")).strip()
@@ -8617,12 +8619,33 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
                 _adj_eps = round(_raw_eps - _prev_eps, 2) if _prev_eps is not None else None
             else:
                 _adj_eps = _raw_eps
+            # 毛利率／營益率／業外%：Q2 起公告是累計值，用累計金額扣上期累計換成單季再算
+            _gr, _or, _xr = _nv(_r.get("毛利率")), _nv(_r.get("營益率")), _nv(_r.get("業外%"))
+            if not _is_q1:
+                _pv0 = prev_data.get(_c, {})
+                _yr, _qn = _season.upper().split("Q")
+                _pcum = _mth_prev_cum.get(_c, {}).get(f"{_yr}Q{int(_qn) - 1}", {})
+                _cur = [_nv(_r.get(k)) for k in ("營業收入", "毛利", "營業利益", "稅前淨利")]
+                _prv = [_nv(_pv0.get(k)) if _nv(_pv0.get(k)) is not None else _nv(_pcum.get(k2))
+                        for k, k2 in (("上季營收", "rev"), ("上季毛利", "gross"),
+                                      ("上季營業利益", "oper"), ("上季稅前淨利", "pretax"))]
+                if all(v is not None for v in _cur[:3] + _prv[:3]) and _cur[0] != _prv[0]:
+                    _rev = _cur[0] - _prv[0]
+                    _gr1 = round((_cur[1] - _prv[1]) / _rev * 100, 2)
+                    _or1 = round((_cur[2] - _prv[2]) / _rev * 100, 2)
+                    # 金融業營收結構會算出超過 ±100% 的比率 → 維持原本數字
+                    if -100 < _gr1 <= 100 and -100 < _or1 <= 100:
+                        _gr, _or = _gr1, _or1
+                        if _cur[3] is not None and _prv[3] is not None and _cur[3] != _prv[3]:
+                            _pt = _cur[3] - _prv[3]
+                            _xr = round((_pt - (_cur[2] - _prv[2])) / abs(_pt) * 100, 2)
+                        _mth_single_n += 1
             _qtr_latest_for_monthly[_c] = {
                 "上季季度":  _season,
                 "上季EPS":   _adj_eps,
-                "上季毛利率": _nv(_r.get("毛利率")),
-                "上季營益率": _nv(_r.get("營益率")),
-                "上季業外%":  _nv(_r.get("業外%")),
+                "上季毛利率": _gr,
+                "上季營益率": _or,
+                "上季業外%":  _xr,
             }
 
     # ── 月自結上季資料（獨立 cache，使用 _prev_label = 例如 115Q1）─────
