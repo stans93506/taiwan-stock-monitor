@@ -3273,6 +3273,18 @@ def fetch_treasury_stock() -> pd.DataFrame:
 _TRS_VOL_DAYS = {}   # price_data 日檔快取 {YYYYMMDD: {代碼: [收盤, 昨收, 開, 高, 低, 量]}}
 
 
+def _trs_latest_close():
+    """最新一個存檔交易日的收盤價：回傳 (日期 'MM/DD', {代碼: 收盤})"""
+    try:
+        d = new_high._day_files()[-1]
+        if d not in _TRS_VOL_DAYS:
+            data = json.loads((new_high.PRICE_DIR / f"{d}.json").read_text(encoding="utf-8"))
+            _TRS_VOL_DAYS[d] = {c: (v[5], v[0]) for c, v in data.items() if len(v) >= 6}
+        return f"{d[4:6]}/{d[6:]}", {c: v[1] for c, v in _TRS_VOL_DAYS[d].items()}
+    except Exception:
+        return "", {}
+
+
 def _trs_vol_on(ann_roc: str):
     """公告日當天的成交量與收盤價（公告日非交易日則用前一個交易日），取自 price_data；
     回傳 (日期 'MM/DD', {代碼: (張, 收盤)})；當天行情尚未存檔或超出保留範圍回傳 None"""
@@ -3360,14 +3372,21 @@ def build_treasury_row(row):
         vol_cell = "<td data-order='-1'>-</td>"
 
     lo, hi = row.get("價格下限"), row.get("價格上限")
+    # 最新收盤價超出區間：高於上限 → 上限標紅，低於下限 → 下限標紅
+    cl_day, cl_map = _trs_latest_close()
+    cl = cl_map.get(str(row.get("股票代碼", "")))
+    red = "<span style='color:#ff6b6b'>{}</span>"
+    lo_s = (red if cl is not None and lo is not None and cl < lo else "{}").format(f"{lo:.1f}") if lo is not None else ""
+    hi_s = (red if cl is not None and hi is not None and cl > hi else "{}").format(f"{hi:.1f}") if hi is not None else ""
     if lo is not None and hi is not None:
-        price_cell = f"{lo:.1f}~{hi:.1f}"
+        price_cell = f"{lo_s}~{hi_s}"
     elif lo is not None:
-        price_cell = f"≥{lo:.1f}"
+        price_cell = f"≥{lo_s}"
     elif hi is not None:
-        price_cell = f"≤{hi:.1f}"
+        price_cell = f"≤{hi_s}"
     else:
         price_cell = "-"
+    price_title = f" title='{cl_day} 收盤 {cl}'" if cl is not None else ""
 
     start, end = row.get("期間起", ""), row.get("期間迄", "")
     period_cell = f"{start}~{end}" if start and end else (start or end or "-")
@@ -3417,7 +3436,7 @@ def build_treasury_row(row):
         f"<td data-order='{planned * 1e4 if planned is not None else -1}'>{planned_cell}</td>"
         f"{ratio_cell}"
         f"{vol_cell}"
-        f"<td data-order='{lo if lo is not None else (hi if hi is not None else -1)}'>{price_cell}</td>"
+        f"<td data-order='{lo if lo is not None else (hi if hi is not None else -1)}'{price_title}>{price_cell}</td>"
         f"<td data-order='{period_key}'>{period_cell}</td>"
         f"<td data-order='{progress if progress is not None else -1}'>{prog_cell}</td>"
         f"<td data-order='{ann_key}'>{row.get('決議日','')}</td>"
@@ -6678,6 +6697,12 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
             f"<span class='badge-unreact ms-2'>未反映 {trs_unreact} 筆</span>"
             if trs_unreact > 0 else ""
         )
+        # 紅字規則說明（放在標題列右側空位）
+        _cl_day = _trs_latest_close()[0]
+        trs_unreact_badge += (
+            "<span style='float:right;font-weight:400;font-size:.78rem;color:var(--muted,#8a8f9c)'>"
+            "<span style='color:#ff6b6b'>紅字</span>：佔股本比 &lt; 0.5%｜公告日成交金額 &lt; 300 萬｜"
+            f"價格區間：最新收盤{'（' + _cl_day + '）' if _cl_day else ''}高於上限標上限、低於下限標下限</span>")
 
         # 分群：未反映（當日13:30後公告）/ 執行中+未開始其餘
         df_unreact_rows = df_trs[df_trs["未反映"]].sort_values("_排序鍵", ascending=False)
