@@ -5869,7 +5869,7 @@ $(document).ready(function() {{
         rightHtml += '<table class="qtr-detail-table" style="table-layout:fixed;width:100%"><thead>'+hdr+'</thead><tbody>'+tbody+'</tbody></table>';
       }}
       rightHtml += '<div style="margin-top:.5rem;font-size:.74rem;color:var(--muted);line-height:1.5">'
-        + '季度資料來自本站資料庫（已公佈季報），月均 = 季EPS ÷ 3<br>'
+        + '季度資料來自本站資料庫（已公佈季報，皆為單季值），月均 = 季EPS ÷ 3<br>'
         + '以下數字由 AI 自動從公告原文提取並推算，資料來源包含本站資料庫與公告原文，均可能存在解析錯誤，請務必對照下方原文及公開資訊觀測站查證。'
         + '</div>';
 
@@ -6783,18 +6783,70 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
                 yr, n = str(q).split("Q"); return int(yr) * 10 + int(n)
             except Exception:
                 return 0
+        # 季報公告 Q2 起是「累計」值，要扣掉同年上一季累計才是單季：
+        # 優先用 qtr_year_singles_cache 的單季值，其次用累計金額相減（qtr_cum_cache／公告列本身）
+        _mth_cum_cache = load_qtr_cum_cache()
+        try:
+            with open(YEAR_SINGLES_CACHE_FILE, "r", encoding="utf-8") as _f:
+                _mth_ys_cache = json.load(_f)
+        except Exception:
+            _mth_ys_cache = {}
+
+        def _mth_num(v):
+            try:
+                v = float(v)
+                return None if pd.isna(v) else v
+            except (TypeError, ValueError):
+                return None
+
+        def _mth_cum(code, q, row):
+            """某季的累計 {rev, gross, oper, eps}；Q1 的單季即累計"""
+            out = {}
+            if row is not None and (not row.get("_single") or q.endswith("Q1")):
+                out = {"rev": _mth_num(row.get("營業收入")), "gross": _mth_num(row.get("毛利")),
+                       "oper": _mth_num(row.get("營業利益")), "eps": _mth_num(row.get("EPS"))}
+            for src in (_mth_cum_cache.get(code, {}).get(q, {}),
+                        _mth_ys_cache.get(code, {}).get("q", {}).get(q, {}).get("cum", {})):
+                for k in ("rev", "gross", "oper", "eps"):
+                    if out.get(k) is None and _mth_num(src.get(k)) is not None:
+                        out[k] = _mth_num(src.get(k))
+            return out
+
+        def _mth_single(code, q, row):
+            """回傳單季 (eps, 毛利率, 營益率)"""
+            if row.get("_single") or q.endswith("Q1"):
+                return row.get("EPS"), row.get("毛利率"), row.get("營益率")
+            ys = _mth_ys_cache.get(code, {}).get("q", {}).get(q, {}).get("single")
+            if ys:
+                return ys.get("eps"), ys.get("gr"), ys.get("or_")
+            yr, n = q.split("Q")
+            pq = f"{yr}Q{int(n) - 1}"
+            cur, prv = _mth_cum(code, q, row), _mth_cum(code, pq, (qtr_history or {}).get(code, {}).get(pq))
+            eps = (round(cur["eps"] - prv["eps"], 2)
+                   if cur.get("eps") is not None and prv.get("eps") is not None else None)
+            gm = op = None
+            if all(cur.get(k) is not None and prv.get(k) is not None for k in ("rev", "gross", "oper")):
+                rev = cur["rev"] - prv["rev"]
+                if rev:
+                    gm = round((cur["gross"] - prv["gross"]) / rev * 100, 2)
+                    op = round((cur["oper"] - prv["oper"]) / rev * 100, 2)
+            # 公告本身沒有毛利率／營益率（如金融業）就維持空白，避免相減出無意義的數字
+            if _mth_num(row.get("毛利率")) is None:
+                gm = None
+            if _mth_num(row.get("營益率")) is None:
+                op = None
+            return eps, gm, op   # 算不出單季就留空，不顯示累計值以免誤導
+
         _mth_qtr_map = {}
         for _code, _qd in (qtr_history or {}).items():
             _sq = sorted(_qd.keys(), key=_qnum_m, reverse=True)[:4]
             _entries = []
             for _q in _sq:
-                _row = _qd[_q]
-                _entries.append({
-                    "q":   _q,
-                    "eps": _row.get("EPS"),
-                    "gm":  _row.get("毛利率"),
-                    "op":  _row.get("營益率"),
-                })
+                _eps, _gm, _op = _mth_single(_code, _q, _qd[_q])
+                # 毛利率、營益率不可能超過 ±100%（金融業的營收結構會算出這種數字）→ 不顯示
+                _gm = _gm if _mth_num(_gm) is not None and -100 < _mth_num(_gm) <= 100 else None
+                _op = _op if _mth_num(_op) is not None and -100 < _mth_num(_op) <= 100 else None
+                _entries.append({"q": _q, "eps": _eps, "gm": _gm, "op": _op})
             _mth_qtr_map[_code] = _entries
         monthly_qtr_json = json.dumps(_mth_qtr_map, ensure_ascii=False)
 
@@ -8616,6 +8668,7 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
                         "EPS": _qe.get("eps"),
                         "毛利率": _qe.get("gm"),
                         "營益率": _qe.get("op"),
+                        "_single": True,   # 月自結歷史已是單季值；季報公告列（Q2 起）則是累計值
                     }
 
     if not df_trs.empty:
