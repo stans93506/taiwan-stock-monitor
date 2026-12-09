@@ -362,6 +362,33 @@ def fetch_monthly_revenue_mops(roc_year: int, month: int) -> pd.DataFrame:
     return df
 
 
+def fetch_revenue_t21sc03(roc_year: int, month: int) -> pd.DataFrame:
+    """MOPS 月營收彙總表（t21sc03，上市/上櫃 × 國內/國外），補 MoneyDJ 沒發新聞的公司。
+    彙總表無公告時間，公布時間留空。"""
+    rows = []
+    for mk, mkt in (("sii", "上市"), ("otc", "上櫃")):
+        for sfx in ("0", "1"):
+            url = f"https://mopsov.twse.com.tw/nas/t21/{mk}/t21sc03_{roc_year}_{month}_{sfx}.html"
+            try:
+                r = requests.get(url, headers=HEADERS, timeout=30, verify=False)
+                soup = BeautifulSoup(r.content.decode("big5", "ignore"), "html.parser")
+            except Exception:
+                continue
+            for tr in soup.find_all("tr"):
+                td = [x.get_text(strip=True) for x in tr.find_all("td", recursive=False)]
+                if len(td) < 10 or not re.fullmatch(r"\d{4,6}", td[0]) or td[0] in REV_SKIP_CODES:
+                    continue
+                rows.append({
+                    "市場": mkt, "股票代碼": td[0], "公司名稱": td[1], "公布時間": "",
+                    "當月營收": _parse_num(td[2].replace(",", "")),
+                    "累計營收": _parse_num(td[7].replace(",", "")),
+                    "年增率":   _parse_num(td[6].replace(",", "")),
+                    "累計增減": _parse_num(td[9].replace(",", "")),
+                    "備註": (td[10] if len(td) > 10 and td[10] not in ("-", "") else "")[:80],
+                })
+    return pd.DataFrame(rows)
+
+
 def fetch_revenue_moneydj(roc_year: int, month: int,
                           name_to_code: dict = None) -> pd.DataFrame:
     """從 MoneyDJ 新聞搜尋爬取當月已申報月營收（即時）。
@@ -8257,6 +8284,18 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
                 df_rev = df_rev[df_rev["資料年月"].astype(str).str.strip() == target_ym]
                 if df_rev.empty:
                     print(f"  API 仍是舊月份（{target_ym} 尚無申報）")
+
+    # ② MOPS 彙總表補漏：MoneyDJ 沒發新聞的公司（如 5474 聰泰）
+    try:
+        df_t21 = fetch_revenue_t21sc03(roc_year, month)
+        _have = set(df_rev["股票代碼"].astype(str)) if not df_rev.empty else set()
+        df_add = df_t21[~df_t21["股票代碼"].isin(_have)] if not df_t21.empty else df_t21
+        if not df_add.empty:
+            df_rev = pd.concat([df_rev, df_add], ignore_index=True)
+            save_rev_cache(roc_year, month, df_rev.to_dict(orient="records"))
+        print(f"  MOPS 彙總表 {len(df_t21)} 家，補入 MoneyDJ 缺漏 {len(df_add)} 家")
+    except Exception as e:
+        print(f"  MOPS 彙總表補漏失敗: {e}")
 
     if df_rev.empty:
         print("  ⚠️ 無任何來源有資料，營收頁面暫空\n")
