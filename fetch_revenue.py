@@ -4942,7 +4942,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     /* Badge */
     .badge-sii {{ background:#1f6feb; }}
     .badge-otc {{ background:#6e40c9; }}
-    .badge-emg {{ background:#8d6e63; }}
+    .badge-emg {{ background:#2e7d32; }}
     .badge-unreact {{ background:#c0392b; color:#fff; font-size:0.7rem; padding:1px 5px; border-radius:4px; vertical-align:middle; }}
 
     /* 表單 */
@@ -5049,7 +5049,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="card-body py-2">
         <div class="d-flex filter-bar">
           <label style="font-size:.82rem;color:var(--text)">市場</label>
-          <select id="revMkt"><option value="">全部</option><option>上市</option><option>上櫃</option><option>興櫃</option></select>
+          <select id="revMkt"><option value="上市櫃" selected>上市櫃</option><option value="">全部</option><option>上市</option><option>上櫃</option><option>興櫃</option></select>
           <label class="ms-3" style="font-size:.82rem;color:var(--text)">年增率 ≥</label>
           <input type="number" id="revYoy" placeholder="例：20" style="width:75px;"> <span style="font-size:.82rem;color:var(--text)">%</span>
           <label class="ms-3" style="font-size:.82rem;color:var(--text)">月增率 ≥</label>
@@ -5374,11 +5374,15 @@ $(document).ready(function() {{
     ],
     drawCallback: _revDrawCb
   }});
-  $('#revMkt').on('change', function() {{ revT.column(1).search(this.value).draw(); }});
+  $('#revMkt').on('change', function() {{ revT.draw(); }});
   $.fn.dataTable.ext.search.push(function(s,d,i,row,c) {{
     if(!$.fn.DataTable.isDataTable('#revTable')) return true;
     var tId = s.nTable.id;
     if(tId!=='revTable') return true;
+
+    // 市場篩選（上市櫃＝排除興櫃）
+    var mkSel = $('#revMkt').val(), mk = (d[1]||'').toString().trim();
+    if(mkSel==='上市櫃' ? mk==='興櫃' : (mkSel && mk!==mkSel)) return false;
 
     var code = (d[2]||'').toString().trim();
     var hist  = revHistData[code];
@@ -5421,7 +5425,7 @@ $(document).ready(function() {{
   $('#revYoy,#revMom').on('keyup change', ()=>revT.draw());
   $('#revNewHigh').on('change', ()=>revT.draw());
   $('#revReset').on('click', function(){{
-    $('#revMkt').val(''); $('#revYoy').val(''); $('#revMom').val(''); $('#revNewHigh').prop('checked',false);
+    $('#revMkt').val('上市櫃'); $('#revYoy').val(''); $('#revMom').val(''); $('#revNewHigh').prop('checked',false);
     revT.column(1).search('').draw(); revT.draw();
   }});
 
@@ -5448,10 +5452,12 @@ $(document).ready(function() {{
       ],
       drawCallback: _revDrawCb
     }});
+    revT.draw();
   }});
 
   // ── 歷史月營收 ──
   var revHistData = {rev_hist_json};
+  revT.draw();   // 套用預設市場篩選（上市櫃）；需在 revHistData 定義後
   var _revHistChart = null;
   var _revHistActive = null;
   var _revHistDtRow  = null;
