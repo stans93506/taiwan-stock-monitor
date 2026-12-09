@@ -205,15 +205,15 @@
       "weight": 0.33
     },
     {
-      "code": "3167",
-      "name": "大量",
-      "shares": 14000,
-      "weight": 0.32
-    },
-    {
       "code": "2455",
       "name": "全新",
       "shares": 26000,
+      "weight": 0.32
+    },
+    {
+      "code": "3167",
+      "name": "大量",
+      "shares": 14000,
       "weight": 0.32
     },
     {
@@ -223,5 +223,5 @@
       "weight": 0.19
     }
   ],
-  "fetch_time": "15:41"
+  "fetch_time": "16:06"
 }
