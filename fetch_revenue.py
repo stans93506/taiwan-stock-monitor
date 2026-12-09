@@ -362,6 +362,25 @@ def fetch_monthly_revenue_mops(roc_year: int, month: int) -> pd.DataFrame:
     return df
 
 
+_CODE_MARKET = None
+
+def get_code_market_map() -> dict:
+    """官方代碼 → 上市/上櫃（月營收申報 t187ap05 + 公司基本資料 t187ap03），整次執行只抓一次。"""
+    global _CODE_MARKET
+    if _CODE_MARKET is None:
+        _CODE_MARKET = {}
+        for mkt, urls in (("上市", ["https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+                                     "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"]),
+                          ("上櫃", ["https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O",
+                                     "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"])):
+            for url in urls:
+                for r in fetch_json(url):
+                    c = str(r.get("公司代號") or r.get("SecuritiesCompanyCode") or "").strip()
+                    if c:
+                        _CODE_MARKET[c] = mkt
+    return _CODE_MARKET
+
+
 def fetch_revenue_t21sc03(roc_year: int, month: int) -> pd.DataFrame:
     """MOPS 月營收彙總表（t21sc03，上市/上櫃 × 國內/國外），補 MoneyDJ 沒發新聞的公司。
     彙總表無公告時間，公布時間留空。"""
@@ -561,7 +580,8 @@ def fetch_revenue_moneydj(roc_year: int, month: int,
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows)
-    df["市場"] = df["股票代碼"].apply(_mkt)
+    _mk = get_code_market_map()
+    df["市場"] = df["股票代碼"].apply(lambda c: _mk.get(c) or _mkt(c))
     print(f"  MoneyDJ 共 {len(df)} 家（{roc_year}年{month}月）")
     return df
 
@@ -8292,6 +8312,11 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
         df_add = df_t21[~df_t21["股票代碼"].isin(_have)] if not df_t21.empty else df_t21
         if not df_add.empty:
             df_rev = pd.concat([df_rev, df_add], ignore_index=True)
+        # 修正 cache 中舊資料以代號大小猜的市場別
+        _mk = get_code_market_map()
+        if not df_rev.empty and _mk:
+            df_rev["市場"] = [_mk.get(str(c), m) for c, m in zip(df_rev["股票代碼"], df_rev["市場"])]
+        if not df_rev.empty:
             save_rev_cache(roc_year, month, df_rev.to_dict(orient="records"))
         print(f"  MOPS 彙總表 {len(df_t21)} 家，補入 MoneyDJ 缺漏 {len(df_add)} 家")
     except Exception as e:
