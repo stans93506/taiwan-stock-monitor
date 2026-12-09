@@ -381,11 +381,12 @@ def get_code_market_map() -> dict:
     return _CODE_MARKET
 
 
-def fetch_revenue_t21sc03(roc_year: int, month: int) -> pd.DataFrame:
+def fetch_revenue_t21sc03(roc_year: int, month: int,
+                          markets=(("sii", "上市"), ("otc", "上櫃"))) -> pd.DataFrame:
     """MOPS 月營收彙總表（t21sc03，上市/上櫃 × 國內/國外），補 MoneyDJ 沒發新聞的公司。
     彙總表無公告時間，公布時間留空。"""
     rows = []
-    for mk, mkt in (("sii", "上市"), ("otc", "上櫃")):
+    for mk, mkt in markets:
         for sfx in ("0", "1"):
             url = f"https://mopsov.twse.com.tw/nas/t21/{mk}/t21sc03_{roc_year}_{month}_{sfx}.html"
             try:
@@ -972,7 +973,7 @@ def _ai_score_cell(score) -> str:
 def build_rev_row(row, group: str = "1", hist_pts: list = None):
     """group='0' → 今日（市場未反映），group='1' → 昨日以前（已反映）。"""
     mkt   = row.get("市場", "")
-    badge = "badge-sii" if mkt == "上市" else "badge-otc"
+    badge = {"上市": "badge-sii", "興櫃": "badge-emg"}.get(mkt, "badge-otc")
     code  = row.get("股票代碼", "")
     name  = row.get("公司名稱", "")
 
@@ -4941,6 +4942,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     /* Badge */
     .badge-sii {{ background:#1f6feb; }}
     .badge-otc {{ background:#6e40c9; }}
+    .badge-emg {{ background:#8d6e63; }}
     .badge-unreact {{ background:#c0392b; color:#fff; font-size:0.7rem; padding:1px 5px; border-radius:4px; vertical-align:middle; }}
 
     /* 表單 */
@@ -5047,7 +5049,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="card-body py-2">
         <div class="d-flex filter-bar">
           <label style="font-size:.82rem;color:var(--text)">市場</label>
-          <select id="revMkt"><option value="">全部</option><option>上市</option><option>上櫃</option></select>
+          <select id="revMkt"><option value="">全部</option><option>上市</option><option>上櫃</option><option>興櫃</option></select>
           <label class="ms-3" style="font-size:.82rem;color:var(--text)">年增率 ≥</label>
           <input type="number" id="revYoy" placeholder="例：20" style="width:75px;"> <span style="font-size:.82rem;color:var(--text)">%</span>
           <label class="ms-3" style="font-size:.82rem;color:var(--text)">月增率 ≥</label>
@@ -8313,9 +8315,13 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
         if not df_add.empty:
             df_rev = pd.concat([df_rev, df_add], ignore_index=True)
         # 修正 cache 中舊資料以代號大小猜的市場別
+        # 不在上市櫃名單、但在興櫃彙總表 → 標「興櫃」
         _mk = get_code_market_map()
+        _em = fetch_revenue_t21sc03(roc_year, month, (("rotc", "興櫃"),))
+        _em = set(_em["股票代碼"]) if not _em.empty else set()
         if not df_rev.empty and _mk:
-            df_rev["市場"] = [_mk.get(str(c), m) for c, m in zip(df_rev["股票代碼"], df_rev["市場"])]
+            df_rev["市場"] = [_mk.get(str(c)) or ("興櫃" if str(c) in _em else m)
+                             for c, m in zip(df_rev["股票代碼"], df_rev["市場"])]
         if not df_rev.empty:
             save_rev_cache(roc_year, month, df_rev.to_dict(orient="records"))
         print(f"  MOPS 彙總表 {len(df_t21)} 家，補入 MoneyDJ 缺漏 {len(df_add)} 家")
