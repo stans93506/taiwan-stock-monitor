@@ -127,15 +127,15 @@
       "weight": 0.99
     },
     {
-      "code": "6213",
-      "name": "聯茂",
-      "shares": 48000,
-      "weight": 0.93
-    },
-    {
       "code": "5434",
       "name": "崇越",
       "shares": 60000,
+      "weight": 0.93
+    },
+    {
+      "code": "6213",
+      "name": "聯茂",
+      "shares": 48000,
       "weight": 0.93
     },
     {
@@ -229,5 +229,5 @@
       "weight": 0.2
     }
   ],
-  "fetch_time": "18:10"
+  "fetch_time": "08:12"
 }
