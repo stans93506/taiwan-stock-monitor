@@ -211,15 +211,15 @@
       "weight": 0.35
     },
     {
-      "code": "6669",
-      "name": "緯穎",
-      "shares": 6000,
-      "weight": 0.32
-    },
-    {
       "code": "3167",
       "name": "大量",
       "shares": 14000,
+      "weight": 0.32
+    },
+    {
+      "code": "6669",
+      "name": "緯穎",
+      "shares": 6000,
       "weight": 0.32
     },
     {
@@ -241,5 +241,5 @@
       "weight": 0.19
     }
   ],
-  "fetch_time": "13:38"
+  "fetch_time": "15:39"
 }
