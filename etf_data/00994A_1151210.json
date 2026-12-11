@@ -157,15 +157,15 @@
       "weight": 0.73
     },
     {
-      "code": "2301",
-      "name": "光寶科",
-      "shares": 90000,
-      "weight": 0.69
-    },
-    {
       "code": "6510",
       "name": "精測",
       "shares": 8000,
+      "weight": 0.69
+    },
+    {
+      "code": "2301",
+      "name": "光寶科",
+      "shares": 90000,
       "weight": 0.69
     },
     {
@@ -199,27 +199,27 @@
       "weight": 0.45
     },
     {
-      "code": "3264",
-      "name": "欣銓",
-      "shares": 60000,
-      "weight": 0.35
-    },
-    {
       "code": "1476",
       "name": "儒鴻",
       "shares": 25000,
       "weight": 0.35
     },
     {
-      "code": "3167",
-      "name": "大量",
-      "shares": 14000,
-      "weight": 0.32
+      "code": "3264",
+      "name": "欣銓",
+      "shares": 60000,
+      "weight": 0.35
     },
     {
       "code": "6669",
       "name": "緯穎",
       "shares": 6000,
+      "weight": 0.32
+    },
+    {
+      "code": "3167",
+      "name": "大量",
+      "shares": 14000,
       "weight": 0.32
     },
     {
@@ -241,5 +241,5 @@
       "weight": 0.19
     }
   ],
-  "fetch_time": "09:13"
+  "fetch_time": "10:11"
 }
