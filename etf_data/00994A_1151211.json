@@ -205,15 +205,15 @@
       "weight": 0.34
     },
     {
-      "code": "2395",
-      "name": "研華",
-      "shares": 12000,
-      "weight": 0.32
-    },
-    {
       "code": "2455",
       "name": "全新",
       "shares": 26000,
+      "weight": 0.32
+    },
+    {
+      "code": "2395",
+      "name": "研華",
+      "shares": 12000,
       "weight": 0.32
     },
     {
@@ -235,5 +235,5 @@
       "weight": 0.21
     }
   ],
-  "fetch_time": "14:39"
+  "fetch_time": "15:07"
 }
