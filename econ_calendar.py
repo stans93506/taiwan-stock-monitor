@@ -292,6 +292,14 @@ def _settlement_days(holidays: set, start: date, end: date) -> list[date]:
     return out
 
 
+def _xmas_days(holidays: set, year: int) -> tuple[date, date]:
+    """台指聖誕行情：12 月倒數第 6 個交易日（進場）、最後交易日（出場）"""
+    days = [date(year, 12, n) for n in range(1, 32)]
+    # 12/25 行憲紀念日固定休市；證交所 API 年底只回傳隔年休市日，快取可能沒有當年的
+    days = [d for d in days if d.weekday() < 5 and d.day != 25 and d.isoformat() not in holidays]
+    return days[-6], days[-1]
+
+
 def _num(s: str):
     """'150K'、'0.3%'、'-20K' → 數值；無法解析回傳 None"""
     m = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?)\s*[K%]?\s*", s or "")
@@ -381,6 +389,15 @@ def build_events() -> list[dict]:
     for d in _settlement_days(set(cache.get("holidays", [])), start, end):
         add(d, "13:30", "settle", "台指期結算", "台指期／台指選擇權月結算（每月第三個星期三，遇休市順延）")
 
+    # 台指聖誕行情（回測策略 A＋2% 停損）
+    for y in range(start.year, end.year + 1):
+        d_in, d_out = _xmas_days(set(cache.get("holidays", [])), y)
+        add(d_in, "13:45", "strat", "聖誕進場（收盤）",
+            f"台指聖誕行情：台指期近月收盤買進（12 月倒數第 6 個交易日），停損 = 進場價 × 98%；{d_out.month}/{d_out.day} 收盤出場。"
+            "回測 1998–2025：勝率 75%、平均 +1.57%、最大虧損 −2.68%（未計成本）")
+        add(d_out, "13:45", "strat", "聖誕出場（收盤）",
+            f"台指聖誕行情：12 月最後交易日收盤全部平倉（{d_in.month}/{d_in.day} 收盤進場）")
+
     # 台股法說會（只列追蹤清單）
     watch_tw = manual.get("tw_conf_watch", {})
     seen = set()
@@ -455,7 +472,7 @@ def generate_html() -> str:
 (function(){{
   var EV = {data};
   var CAT = {{us:['美國數據','#fb8c00'], fomc:['FOMC','#ff6b6b'], settle:['期貨結算','#c792ea'], txo:['選擇權','#26c6da'],
-             tw:['台股法說','#4fc3f7'], earn:['美股財報','#4caf50'], extra:['其他','#9aa0aa']}};
+             tw:['台股法說','#4fc3f7'], earn:['美股財報','#4caf50'], strat:['策略','#ffd54f'], extra:['其他','#9aa0aa']}};
   var ST = {{confirmed:['已確認','#1f6f43'], corrected:['已更正','#8a5a00'], est:['預估','#444']}};
   var on = {{}}; Object.keys(CAT).forEach(function(k){{ on[k] = true; }});
   var now = new Date(), cur = new Date(now.getFullYear(), now.getMonth(), 1);
