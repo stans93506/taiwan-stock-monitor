@@ -292,14 +292,23 @@ def _settlement_days(holidays: set, start: date, end: date) -> list[date]:
     return out
 
 
-def _xmas_days(holidays: set, year: int) -> tuple[date, date, date]:
-    """台指聖誕行情：12 月倒數第 6 個交易日（進場）、最後交易日（出場）、隔年 1 月第 2 個交易日（進階版出場）"""
-    days = [date(year, 12, n) for n in range(1, 32)]
-    # 12/25 行憲紀念日固定休市；證交所 API 年底只回傳隔年休市日，快取可能沒有當年的
-    days = [d for d in days if d.weekday() < 5 and d.day != 25 and d.isoformat() not in holidays]
-    jan = [date(year + 1, 1, n) for n in range(2, 15)]   # 1/1 固定休市
-    jan = [d for d in jan if d.weekday() < 5 and d.isoformat() not in holidays]
-    return days[-6], days[-1], jan[1]
+def _trading_days(holidays: set, year: int, month: int) -> list[date]:
+    """該月所有交易日。1/1、12/25 固定休市：證交所 API 年底只回傳隔年休市日，快取可能沒有當年的"""
+    d, out = date(year, month, 1), []
+    while d.month == month:
+        if d.weekday() < 5 and (d.month, d.day) not in ((1, 1), (12, 25)) and d.isoformat() not in holidays:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def _cny_days(holidays: set, year: int) -> list[date] | None:
+    """春節封關：[封關前 3 日, 前 1 日, 封關日]；休市日尚未公布時回傳 None"""
+    days = [d for m in (1, 2, 3) for d in _trading_days(holidays, year, m)]
+    for i in range(3, len(days) - 1):
+        if (days[i + 1] - days[i]).days >= 7:   # 一年中只有春節會連休這麼久
+            return [days[i - 3], days[i - 1], days[i]]
+    return None
 
 
 def _num(s: str):
@@ -391,18 +400,42 @@ def build_events() -> list[dict]:
     for d in _settlement_days(set(cache.get("holidays", [])), start, end):
         add(d, "13:30", "settle", "台指期結算", "台指期／台指選擇權月結算（每月第三個星期三，遇休市順延）")
 
-    # 台指聖誕行情（回測策略 A＋2% 停損；進階＝部分續抱策略）
+    # 操作策略提醒（只寫怎麼操作）
+    hol = set(cache.get("holidays", []))
+    md = lambda d: f"{d.month}/{d.day}"
     for y in range(start.year - 1, end.year + 1):
-        d_in, d_out, d_jan = _xmas_days(set(cache.get("holidays", [])), y)
+        # 聖誕行情：12 月倒數第 6 個交易日進場，年底出場；進階版留一半到 1 月第 2 個交易日
+        dec = _trading_days(hol, y, 12)
+        d_in, d_out, d_jan = dec[-6], dec[-1], _trading_days(hol, y + 1, 1)[1]
         add(d_in, "13:45", "strat", "聖誕進場（收盤）",
-            f"台指聖誕行情：台指期近月收盤買進（12 月倒數第 6 個交易日），停損 = 進場價 × 98%；{d_out.month}/{d_out.day} 收盤出場。"
-            "回測 1998–2025（未計成本）：首選年底全出，勝率 75%、平均 +1.57%、最大虧損 −2.68%；"
-            f"進階留一半到 {d_jan.month}/{d_jan.day}，勝率 71%、平均 +1.72%、最大虧損 −2.68%")
+            f"台指聖誕行情：13:45 收盤前買進台指期近月，停損 = 進場價 × 98%。"
+            f"首選 {md(d_out)} 收盤全部平倉；進階 {md(d_out)} 先平一半，剩餘抱到 {md(d_jan)} 收盤")
         add(d_out, "13:45", "strat", "聖誕出場（收盤）",
-            f"台指聖誕行情（{d_in.month}/{d_in.day} 收盤進場）：首選＝今日收盤全部平倉；"
-            f"進階＝先平一半，剩餘停損改為 MAX(進場價 × 98%, 今日收盤 × 98.5%)，抱到 {d_jan.month}/{d_jan.day} 收盤")
+            f"台指聖誕行情（{md(d_in)} 進場）：首選＝今日收盤全部平倉；"
+            f"進階＝先平一半，剩餘停損改為 MAX(進場價 × 98%, 今日收盤 × 98.5%)，抱到 {md(d_jan)} 收盤")
         add(d_jan, "13:45", "strat", "聖誕進階出場（收盤）",
-            f"台指聖誕行情進階版：1 月第 2 個交易日收盤，剩餘一半部位全部平倉（{d_in.month}/{d_in.day} 進場、{d_out.month}/{d_out.day} 已平一半）")
+            f"台指聖誕行情進階版：收盤前剩餘一半部位全部平倉（{md(d_in)} 進場、{md(d_out)} 已平一半）")
+
+        # 春節封關：前 3 日、前 1 日各買一半，封關日全部平倉
+        if cny := _cny_days(hol, y):
+            d3, d1, d0 = cny
+            add(d3, "13:45", "strat", "封關買一半（前3日）",
+                f"春節封關策略：13:45 前買進總口數的一半（例：共 2 口小台，買 1 口）。"
+                f"{md(d1)} 再買另一半，{md(d0)} 封關日 13:45 前全部平倉；不設緊停損，以口數控制風險")
+            add(d1, "13:45", "strat", "封關買另一半（前1日）",
+                f"春節封關策略：13:45 前買進剩下的一半（{md(d3)} 已買一半）。{md(d0)} 封關日 13:45 前全部平倉；不設緊停損，以口數控制風險")
+            add(d0, "13:45", "strat", "封關日全部平倉",
+                f"春節封關策略：13:45 前全部平倉（{md(d3)}、{md(d1)} 各買一半），不留到夜盤、不抱過年")
+
+        # 月初效應：月底倒數第 2 個交易日站上 60MA 才做多，次月第 3 個交易日出場
+        for m in range(1, 13):
+            m_in = _trading_days(hol, y, m)[-2]
+            m_out = _trading_days(hol, y + m // 12, m % 12 + 1)[2]
+            add(m_in, "15:00", "strat", "月底進場（看60MA）",
+                f"月初效應：今日 13:45 收盤價 > 季線（60MA），15:00 夜盤開盤做多台指期；沒站上季線，本次跳過。"
+                f"進場後掛券商雲端 MIT 停損單 = 進場價 × 97.5%，觸發後當月不再進場。沒碰到停損，抱到 {md(m_out)} 15:00 夜盤開盤平倉")
+            add(m_out, "15:00", "strat", "月初出場（夜盤開盤）",
+                f"月初效應：{md(m_in)} 進場的多單若沒碰到停損，13:45 收盤後，15:00 夜盤開盤平倉，並取消 MIT 停損單")
 
     # 台股法說會（只列追蹤清單）
     watch_tw = manual.get("tw_conf_watch", {})
