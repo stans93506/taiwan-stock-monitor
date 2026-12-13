@@ -437,6 +437,21 @@ def build_events() -> list[dict]:
             add(m_out, "15:00", "strat", "月初出場（夜盤開盤）",
                 f"月初效應：{md(m_in)} 進場的多單若沒碰到停損，13:45 收盤後，15:00 夜盤開盤平倉，並取消 MIT 停損單")
 
+    # 換月價差：結算前第 5 個交易日買遠月空近月，前 1 個交易日平倉；除息旺季 6～8 月結算不做
+    sd = _settlement_days(hol, start - timedelta(days=62), end + timedelta(days=31))
+    for prev, s in zip(sd, sd[1:]):
+        if s.month in (6, 7, 8):
+            continue
+        days = [d for y, m in ((prev.year, prev.month), (s.year, s.month))
+                for d in _trading_days(hol, y, m) if prev < d < s]
+        d5, d1, base = days[-5], days[-1], days[-15:-9]   # base：前 15～10 日，不含上一期結算日以前
+        add(d5, "13:45", "strat", "價差進場（看門檻）",
+            f"台指換月價差：價差 = 遠月 − 近月，先算 {md(base[0])}～{md(base[-1])} 每日收盤價差的平均。今日價差減去平均 < 10 點，"
+            f"13:45 收盤前買遠月、空近月各 1 口（同時成交）；≥ 10 點，本次跳過。"
+            f"{md(d1)} 收盤兩邊一起平倉（{md(s)} 結算）；策略沒有設停損，6～8 月結算不做")
+        add(d1, "13:45", "strat", "價差出場（收盤）",
+            f"台指換月價差：{md(d5)} 進場的部位，13:45 收盤前賣遠月、買回近月，兩邊一起平倉，不留到 {md(s)} 結算")
+
     # 台股法說會（只列追蹤清單）
     watch_tw = manual.get("tw_conf_watch", {})
     seen = set()
