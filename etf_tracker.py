@@ -832,12 +832,12 @@ def fetch_holdings_ctbcfund(etf_code: str, etf_id: str) -> dict | None:
     }
 
 
-def _fetch_megafund_cmoney_fallback(etf_code: str) -> dict | None:
+def _fetch_cmoney_fallback(etf_code: str) -> dict | None:
     """
-    CMoney 備援：megafunds.com.tw 被封鎖時（如 GitHub Actions IP），
+    CMoney 備援：投信官網拒絕程式連線時（兆豐、國泰），
     改用 Playwright 攔截 CMoney /api/customReport/app/v2/dtno/JsonCsv
     取得持股資料。
-    回傳格式與主源相同，nav_per_unit/nav_total/units 留 0（CMoney 不提供）。
+    回傳格式與主源相同；規模、單位數取自同頁的基本資料。
     """
     try:
         from playwright.sync_api import sync_playwright
@@ -845,16 +845,20 @@ def _fetch_megafund_cmoney_fallback(etf_code: str) -> dict | None:
         return None
 
     captured = None
+    info = None
 
     def _on_response(response):
-        nonlocal captured
-        if captured is not None:
-            return
+        nonlocal captured, info
         if "JsonCsv" not in response.url:
             return
         try:
             data = response.json()
             rows = data.get("rows") or []
+            if rows and "基金淨資產價值(億)" in (data.get("columns") or {}):
+                info = dict(zip(data["columns"], rows[0]))
+                return
+            if captured is not None:
+                return
             if not rows or len(rows[0]) < 5:
                 return
             # 確認第一欄是 8 位日期、第二欄是 4 位股票代號
@@ -865,16 +869,8 @@ def _fetch_megafund_cmoney_fallback(etf_code: str) -> dict | None:
 
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled",
-                      "--ignore-certificate-errors"]
-            )
-            ctx = browser.new_context(
-                user_agent=HEADERS["User-Agent"], locale="zh-TW",
-                ignore_https_errors=True
-            )
-            page = ctx.new_page()
+            browser = pw.chromium.launch(headless=True)
+            page = browser.new_page(locale="zh-TW")
             page.on("response", _on_response)
             page.goto(
                 f"https://www.cmoney.tw/etf/tw/{etf_code}/fundholding",
@@ -882,7 +878,7 @@ def _fetch_megafund_cmoney_fallback(etf_code: str) -> dict | None:
             )
             # 等待 API 回呼（最多 10 秒）
             for _ in range(20):
-                if captured is not None:
+                if captured is not None and info is not None:
                     break
                 page.wait_for_timeout(500)
             browser.close()
@@ -912,13 +908,16 @@ def _fetch_megafund_cmoney_fallback(etf_code: str) -> dict | None:
         except Exception:
             continue
 
+    nav_total = round(float((info or {}).get("基金淨資產價值(億)") or 0) * 1e8)
+    units     = float((info or {}).get("已發行受益權單位總數(張)") or 0) * 1000
+
     return {
         "etf_code":     etf_code,
         "etf_name":     ETF_CONFIG.get(etf_code, {}).get("name", etf_code),
         "date":         date_str,
-        "nav_per_unit": 0.0,
-        "nav_total":    0.0,
-        "units":        0.0,
+        "nav_per_unit": round(nav_total / units, 2) if units else 0.0,
+        "nav_total":    float(nav_total),
+        "units":        units,
         "holdings":     holdings,
     }
 
@@ -937,11 +936,11 @@ def fetch_holdings_megafund(etf_code: str, page_id: int) -> dict | None:
         r = requests.get(url, headers=h, timeout=20, verify=False)
         if r.status_code != 200:
             print(f"\n  [megafund] {etf_code} HTTP {r.status_code}，切換 CMoney 備援...", end="", flush=True)
-            return _fetch_megafund_cmoney_fallback(etf_code)
+            return _fetch_cmoney_fallback(etf_code)
         html = r.text
     except Exception as e:
         print(f"\n  [megafund] {etf_code} 連線失敗：{e}，切換 CMoney 備援...", end="", flush=True)
-        return _fetch_megafund_cmoney_fallback(etf_code)
+        return _fetch_cmoney_fallback(etf_code)
 
     # 日期
     m_date = re.search(r'資料來源：兆豐投信，(\d{4}/\d{2}/\d{2})', html)
@@ -981,7 +980,7 @@ def fetch_holdings_megafund(etf_code: str, page_id: int) -> dict | None:
     # 主源取到但持股為空 → 可能是 HTML 結構改變，改用備援
     if not holdings:
         print(f"\n  [megafund] {etf_code} 主源持股為空，切換 CMoney 備援...", end="", flush=True)
-        return _fetch_megafund_cmoney_fallback(etf_code)
+        return _fetch_cmoney_fallback(etf_code)
 
     return {
         "etf_code":     etf_code,
@@ -1465,7 +1464,8 @@ def run_all(force_fetch: bool = False) -> dict[str, dict]:
             elif source == "capitalfund":
                 today_data = fetch_holdings_capitalfund(code, int(param))
             elif source == "cathayfund":
-                today_data = fetch_holdings_cathayfund(code, str(param))
+                today_data = (fetch_holdings_cathayfund(code, str(param))
+                              or _fetch_cmoney_fallback(code))   # 國泰官網會擋程式連線（403）
             elif source == "nomura":
                 today_data = fetch_holdings_nomura(code, str(param))
             elif source == "allianzgi":
