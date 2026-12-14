@@ -6642,6 +6642,13 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
             build_qtr_row(r, prev_data.get(str(r.get("股票代碼", ""))))
             for _, r in df_qtr_curr.iterrows()
         )
+        # 表頭滑鼠說明（本季、上季共用）
+        _ratio_ths = (
+            '<th title="每股盈餘（單季）&#10;= 本季累計 EPS − 上季累計 EPS（Q1 直接用公告值）&#10;正數＝賺錢，負數＝虧錢">EPS</th>'
+            '<th title="毛利率（單季）= 營業毛利 ÷ 營業收入&#10;賣產品扣掉成本後剩多少，越高越好&#10;負數＝賣價低於成本">毛利率%</th>'
+            '<th title="營益率（單季）= 營業利益 ÷ 營業收入&#10;毛利再扣掉管銷、研發等費用，代表本業賺不賺錢，越高越好&#10;負數＝本業虧錢">營益率%</th>'
+            '<th title="業外占稅前損益的比重（單季）&#10;= (稅前淨利 − 營業利益) ÷ 稅前淨利的絕對值&#10;正數＝業外賺錢，負數＝業外虧錢&#10;數字越接近 0，獲利越是來自本業">業外%</th>'
+        )
         qtr_content = f"""<script>window.QTR_DETAIL={qtr_detail_json};</script>
         <div class="table-responsive">
           <table id="qtrTable" class="table table-hover mb-0 w-100">
@@ -6650,8 +6657,8 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
                 <th style="display:none"></th>
                 <th>市場</th><th>代碼</th><th>名稱</th>
                 <th>公告時間</th><th>AI評分</th><th>季度</th>
-                <th>EPS</th><th>毛利率%</th><th>營益率%</th><th>業外%</th>
-                <th class="sep-col">上季</th><th>EPS</th><th>毛利率%</th><th>營益率%</th><th>業外%</th>
+                {_ratio_ths}
+                <th class="sep-col">上季</th>{_ratio_ths}
               </tr>
             </thead>
             <tbody>{qtr_rows}</tbody>
