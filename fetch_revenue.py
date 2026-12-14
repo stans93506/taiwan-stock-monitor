@@ -25,6 +25,7 @@ import etf_tracker
 import limit_up_tracker
 import daily_report
 import new_high
+import disposal
 import econ_calendar
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -5020,6 +5021,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <button class="tab-btn" onclick="switchTab('calendar', this)">行事曆</button>
   <button class="tab-btn" onclick="switchTab('limitup', this)">漲停</button>
   <button class="tab-btn" onclick="switchTab('newhigh', this)">新高/低</button>
+  <button class="tab-btn" onclick="switchTab('disposal', this)">處置股</button>
   <button class="tab-btn" onclick="switchTab('etf', this)">主動ETF</button>
   <button class="tab-btn" onclick="switchTab('etfperf', this)">ETF績效</button>
   <button class="tab-btn" onclick="switchTab('spo', this)">現增</button>
@@ -5273,6 +5275,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <!-- ═══ 新高分頁（內容於 generate_html 之後填入）═══ -->
   <div id="tab-calendar" class="tab-pane">
     <!--CALENDAR-->
+  </div>
+  <div id="tab-disposal" class="tab-pane">
+    <!--DISPOSAL-->
   </div>
   <div id="tab-newhigh" class="tab-pane">
     <!--NEW_HIGH-->
@@ -9005,6 +9010,18 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
         print(f"  ⚠ 新高產生失敗：{e}")
         _nh_html = "<div class='no-data'>新高資料產生失敗</div>"
     html = html.replace("<!--NEW_HIGH-->", _nh_html, 1)
+
+    print("\n【處置股】")
+    try:
+        disposal.update()
+    except Exception as e:
+        print(f"  ⚠ 處置公告抓取失敗，沿用上次資料：{e}")
+    try:
+        _dp_html = disposal.generate_html()
+    except Exception as e:
+        print(f"  ⚠ 處置股產生失敗：{e}")
+        _dp_html = "<div class='no-data'>處置股資料產生失敗</div>"
+    html = html.replace("<!--DISPOSAL-->", _dp_html, 1)
 
     print("\n【行事曆】")
     try:
