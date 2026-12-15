@@ -67,7 +67,7 @@ def _is_stock(code: str) -> bool:
 # ── 抓取 ───────────────────────────────────────────────────────────────
 def _fetch(cache: dict, today: datetime) -> None:
     """注意、處置每次全抓（約 70 天，一次一個請求）；基本資料、除權息、本益比一天一次"""
-    a, b = (today - timedelta(days=75)), today
+    a, b = (today - timedelta(days=75)), today + timedelta(days=30)   # 處置查詢是用處置期間篩選，今天公布的明天才開始
     tw = {"startDate": a.strftime("%Y%m%d"), "endDate": b.strftime("%Y%m%d")}
     tp = {"startDate": a.strftime("%Y/%m/%d"), "endDate": b.strftime("%Y/%m/%d")}
     att, last = defaultdict(dict), {}
@@ -265,6 +265,53 @@ def _next_days(base: str, n: int) -> list[str]:
     return out[:n]
 
 
+def _vol_stats(cache: dict, days: list[str], px: dict, codes) -> tuple[dict, dict]:
+    """最後一天各市場：每檔量放大倍數（當日量 ÷ 60 日均量）、週轉率 %"""
+    mult, turn = defaultdict(dict), defaultdict(dict)
+    for c in codes:
+        mk, _, _, sh = cache["info"][c]
+        v = px[days[-1]][c][5]
+        avg = sum(px[d][c][5] for d in days[-60:] if c in px[d]) / 60
+        if avg:
+            mult[mk][c] = v / avg
+        if sh:
+            turn[mk][c] = v * 1e5 / sh
+    return ({k: list(v.values()) for k, v in mult.items()} | {"_": mult},
+            {k: list(v.values()) for k, v in turn.items()} | {"_": turn})
+
+
+def selfcheck(cache: dict, days: list[str], px: dict, after: str) -> list[dict]:
+    """days 最後一天「再 1 次就處置」的股票，用 after（下一個交易日）的實際收盤自己判斷有沒有達到"""
+    cand = [r for r in forecast(cache, days, px) if r["k"] == 1]
+    if not cand:
+        return []
+    d2 = days + [after]
+    M = Market(cache, d2, px, False)
+    mult, turn = _vol_stats(cache, d2, px, M.ret)
+    out = []
+    for r in cand:
+        c = r["code"]
+        if c not in M.ret:
+            continue
+        mk = r["mk"]
+        R, q = RULE[mk], px[after][c]
+        had1 = any(1 in cache["att"][c].get(d, []) for d in d2[-30:-1])
+        h = M.check(c, q[0], had1)
+        met = {k for k in (1, 2) if k in h}
+        if 34 in h:
+            m, t = mult["_"][mk].get(c, 0), turn["_"][mk].get(c, 0)
+            if m >= 5 and m - sum(mult[mk]) / len(mult[mk]) >= 4 and q[5] >= R["lots"] and t >= R["mturn"]:
+                met.add(3)
+            if t >= R["turn"][0] and t - sum(turn[mk]) / len(turn[mk]) >= R["turn"][1]:
+                met.add(4)
+        if r["only1"]:
+            met &= {1}
+        maybe = not met and not r["only1"] and 34 in h
+        if met or maybe:
+            out.append(r | {"q": q, "met": sorted(met), "maybe": maybe})
+    return out
+
+
 def forecast(cache: dict, days: list[str], px: dict) -> list[dict]:
     """days 最後一天＝注意公告已出來的最近交易日；回傳再 1 次或 2 次注意就處置的股票與隔日觸發價"""
     base = days[-1]
@@ -286,14 +333,7 @@ def forecast(cache: dict, days: list[str], px: dict) -> list[dict]:
         return []
     M = Market(cache, days, px, True)
     today = [(c, px[base][c][5]) for c in M.ret]
-    mult, turn = defaultdict(list), defaultdict(list)
-    for c, v in today:
-        mk, _, _, sh = cache["info"][c]
-        avg = sum(px[d][c][5] for d in days[-60:] if c in px[d]) / 60
-        if avg:
-            mult[mk].append(v / avg)
-        if sh:
-            turn[mk].append(v * 1e5 / sh)
+    mult, turn = _vol_stats(cache, days, px, M.ret)
     # 第 6 款：全體、產業依發行股數加權的本益比、淨值比（＝總市值 ÷ 總盈餘、總淨值）
     pb_all, w = cache.get("pb", {}), defaultdict(lambda: [0.0, 0.0, 0.0])
     for c, _ in today:
@@ -432,21 +472,23 @@ def section(cache: dict, days: list[str], px: dict) -> str:
         body = ""
         for r in (x for x in rows if x["k"] == k):
             r["next"] = nx[0]
-            prog = "".join(f"<td class='c' title='{n}/{need}'><span class='dp-box{' dp-near' if need - n == k and name in r['why'] else ''}'>"
+            prog = "".join(f"<td class='c' title='{n}/{need}' data-v='{need - n}'><span class='dp-box{' dp-near' if need - n == k and name in r['why'] else ''}'>"
                            + "<i class='on'></i>" * min(n, need) + "<i></i>" * max(need - n, 0) + "</span></td>"
                            for name, n, need, _ in r["hits"])
             rec = "　".join(f"{_md(d)}：第 {'、'.join(map(str, c))} 款" for d, c in reversed(r["rec"]))
             close = "—" if r["close"] is None else f"{r['close']:g}"
+            far = min([abs(p / r["close"] - 1) * 100 if p else 0 for key, (_, p) in r["cond"].items()
+                       if key == 1 or not r["only1"]], default=99) if r["close"] else 99
             cum = "" if r["close"] is None else f"，最近 5 日累積 {r['cum']:+.1f}%"
             body += (f"<tr class='dp-row' onclick=\"var n=this.nextElementSibling;n.hidden=!n.hidden\"><td>{badge(r['mk'])}</td>"
                      f"<td><b style='color:#4fc3f7'>{r['code']}</b></td><td>{names.get(r['code'], '')}"
                      f"{' <span class=dp-in>處置中</span>' if r['code'] in in_pun else ''}</td><td class='r'>{close}</td>"
-                     f"<td class='dp-cond'>{_cond_html(r)}</td><td>{_md(nx[k])}<br><span class='dp-n'>{'第1次' if r['nth'] == 1 else '第2次以上'}・{'7天' if r['len'] == 7 else '5天起'}</span></td>{prog}</tr>"
+                     f"<td class='dp-cond' data-v='{far:.2f}'>{_cond_html(r)}</td><td data-v='{nx[k]}{r["nth"]}'>{_md(nx[k])}<br><span class='dp-n'>{'第1次' if r['nth'] == 1 else '第2次以上'}・{'7天' if r['len'] == 7 else '5天起'}</span></td>{prog}</tr>"
                      f"<tr hidden><td colspan='10' class='dp-rec'>會以「{'、'.join(r['why'])}」處置{cum}<br>近 30 個交易日注意紀錄：{rec}</td></tr>")
         if not body:
             return "<div class='dp-n' style='padding:.5rem 0'>目前沒有</div>"
         return (f"<div style='overflow-x:auto'><table class='dp-tbl'><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class='r'>收盤</th>"
-                f"<th>{_md(nx[0])} 再被公布注意的條件（估算）</th><th>最快處置日</th>"
+                f"<th title='依離收盤價最近的觸發價排序'>{_md(nx[0])} 再被公布注意的條件（估算）</th><th>最快處置日</th>"
                 "<th class='c' title='連續 3 個交易日依第 1 款公布注意'>連3日①</th><th class='c' title='連續 5 個交易日依第 1～8 款公布注意'>連5日</th>"
                 "<th class='c' title='最近 10 個交易日有 6 日依第 1～8 款公布注意'>10日內</th>"
                 f"<th class='c' title='最近 30 個交易日有 12 日依第 1～8 款公布注意'>30日內</th></tr></thead><tbody>{body}</tbody></table></div>")
@@ -459,15 +501,49 @@ def section(cache: dict, days: list[str], px: dict) -> str:
               f"<b class='dp-hot'>{_md(p['start'])} 開始</b>" if p["start"] > base else f"剩 {left} 天")
         mn = _MIN.get(p["min"], p["min"])
         body += (f"<tr><td>{badge(p['mk'])}</td><td><b style='color:#4fc3f7'>{p['code']}</b></td><td>{p['name']}</td>"
-                 f"<td class='r'>{mn} 分</td><td>{_md(p['start'])}</td><td>{_md(p['end'])}</td><td>{_md(out)}</td><td>{st}</td>"
+                 f"<td class='r'>{mn} 分</td><td data-v='{p['start']}'>{_md(p['start'])}</td><td data-v='{p['end']}'>{_md(p['end'])}</td>"
+                 f"<td data-v='{out}'>{_md(out)}</td><td data-v='{left}'>{st}</td>"
                  f"<td>{p['why']}｜{p['nth']}</td></tr>")
     n1, n2 = (sum(1 for r in rows if r["k"] == k) for k in (1, 2))
     return f"""<div class="dp-n">注意公告截至 {_md(base)}，預測適用 {_md(nx[0])} 交易日</div>
-<div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}
-<div class="dp-h">再 2 次注意就處置（{n2} 檔）</div>{table(2)}
-<div class="dp-h">目前處置中（{len(cur)} 檔）</div>
-<div style="overflow-x:auto"><table class="dp-tbl"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th>處置原因</th></tr></thead><tbody>{body}</tbody></table></div>
+<div class="dp-s dp-s1"><div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}</div>
+<div class="dp-s dp-s2"><div class="dp-h">再 2 次注意就處置（{n2} 檔）</div>{table(2)}</div>
+<div class="dp-s dp-s3"><div class="dp-h">目前處置中（{len(cur)} 檔）</div>
+<div style="overflow-x:auto"><table class="dp-tbl"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th>處置原因</th></tr></thead><tbody>{body}</tbody></table></div></div>
 """
+
+
+def self_block(cache: dict, days: list[str], px: dict, after: str) -> str:
+    """days 最後一天的頁面最上面：after 收盤後自己算的「可能進入處置」，官方公告出來後標結果"""
+    rows = selfcheck(cache, days, px, after)
+    names = new_high._load_json(new_high.NAMES_FILE, {}) | {p["code"]: p["name"] for p in cache["pun"]}
+    off = {p["code"] for p in cache["pun"] if p["ann"] == after}
+    out_ok = min(cache["last"].values()) >= after   # after 當天的注意公告已出來
+    start = _next_days(after, 1)[0]
+    badge = lambda mk: f"<span class='badge {'badge-sii' if mk == '上市' else 'badge-otc'}'>{mk}</span>"
+    body = ""
+    for r in rows:
+        q = r["q"]
+        chg = (q[0] / q[1] - 1) * 100 if q[1] else 0
+        met = "、".join("①②③④"[k - 1] for k in r["met"]) or "③～⑦ 價格達標（⑤⑦ 看分點、信用資料）"
+        res = ("<b class='dp-hot'>已公布處置</b>" if r["code"] in off else "<span class='dp-n'>未處置</span>" if out_ok
+               else "<span class='dp-n'>等待公告</span>")
+        body += (f"<tr><td>{badge(r['mk'])}</td><td><b style='color:#4fc3f7'>{r['code']}</b></td><td>{names.get(r['code'], '')}</td>"
+                 f"<td class='r'>{q[0]:g}</td><td class='r {'dp-up' if chg > 0 else 'dp-dn' if chg < 0 else ''}' data-v='{chg:.2f}'>{chg:+.2f}%</td>"
+                 f"<td>{'' if r['maybe'] else '<b>'}{met}{'' if r['maybe'] else '</b>'}</td><td>{'、'.join(r['why'])}</td>"
+                 f"<td data-v='{start}'>{_md(start)} 起 {r['len']} 天</td><td>{res}</td></tr>")
+    body = body or f"<tr><td colspan='9' class='dp-n'>{_md(after)} 收盤後，沒有股票達到處置條件</td></tr>"
+    return (f"<!--SELF--><div class='dp-s dp-s0'><div class='dp-h'>{_md(after)} 收盤後自算：可能進入處置（{len(rows)} 檔）"
+            f" <span class='dp-n'>本站依收盤價自行計算，不是官方公告；以 {_md(after)} 晚間證交所、櫃買中心公告為準</span></div>"
+            "<div style='overflow-x:auto'><table class='dp-tbl'><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class='r'>收盤</th>"
+            f"<th class='r'>漲跌</th><th>符合</th><th>會以此處置</th><th>預計處置</th><th>官方公告</th></tr></thead><tbody>{body}</tbody></table></div></div><!--/SELF-->")
+
+
+def _with_self(html: str, block: str) -> str:
+    if "<!--SELF-->" in html:
+        html = html[:html.index("<!--SELF-->")] + html[html.index("<!--/SELF-->") + len("<!--/SELF-->"):]
+    i = html.index("</div>") + len("</div>")   # 放在「注意公告截至…」那行下面
+    return html[:i] + block + html[i:]
 
 
 def generate_html() -> str:
@@ -475,13 +551,23 @@ def generate_html() -> str:
     if not cache.get("pun"):
         return "<div class='no-data'>處置股資料尚未取得</div>"
     last = min(cache["last"].values())
-    days = [d for d in new_high._day_files() if d <= last][-100:]
-    px = {d: new_high._load_json(new_high.PRICE_DIR / f"{d}.json", {}) for d in days}
+    allday = new_high._day_files()
+    days = [d for d in allday if d <= last][-100:]
+    after = next((d for d in allday if d > last), None)   # 已收盤、注意公告還沒出來的交易日
+    px = {d: new_high._load_json(new_high.PRICE_DIR / f"{d}.json", {}) for d in days + [after] if d}
     html = section(cache, days, px)
+    if after:
+        html = _with_self(html, self_block(cache, days, px, after))
     DATA_DIR.mkdir(exist_ok=True)
-    f = DATA_DIR / f"{days[-1]}.html"
-    if not f.exists() or f.read_text(encoding="utf-8") != html:
-        f.write_text(html, encoding="utf-8")
+    # 前一日的頁面補上「今天收盤自算＋官方結果」（只換最上面那塊，其餘保留當時的預測）
+    pages = [(days[-1], html)]
+    prev = DATA_DIR / f"{days[-2]}.html"
+    if prev.exists():
+        pages.append((days[-2], _with_self(prev.read_text(encoding="utf-8"), self_block(cache, days[:-1], px, days[-1]))))
+    for d, h in pages:
+        f = DATA_DIR / f"{d}.html"
+        if not f.exists() or f.read_text(encoding="utf-8") != h:
+            f.write_text(h, encoding="utf-8")
     saved = sorted((p.stem for p in DATA_DIR.glob("*.html")), reverse=True)
     for d in saved[KEEP_DAYS:]:
         (DATA_DIR / f"{d}.html").unlink()
@@ -491,7 +577,13 @@ def generate_html() -> str:
 .dp-h{{font-weight:700;margin:1.1rem 0 .3rem}}
 .dp-tbl{{width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums}}
 .dp-tbl th,.dp-tbl td{{padding:.4rem .5rem;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap;vertical-align:top}}
-.dp-tbl th{{color:var(--muted);font-weight:500}}
+.dp-tbl th{{color:var(--muted);font-weight:500;cursor:pointer;user-select:none}}
+.dp-tbl th[data-d="1"]::after{{content:" ▲"}} .dp-tbl th[data-d="-1"]::after{{content:" ▼"}}
+.dp-s{{border-radius:.5rem;padding:.2rem .8rem .6rem;margin-top:.9rem;border:1px solid var(--border)}}
+.dp-s0{{background:rgba(171,71,188,.10);border-color:rgba(171,71,188,.45)}}
+.dp-s1{{background:rgba(255,107,107,.08);border-color:rgba(255,107,107,.35)}}
+.dp-s2{{background:rgba(255,213,79,.07);border-color:rgba(255,213,79,.3)}}
+.dp-s3{{background:rgba(79,195,247,.06);border-color:rgba(79,195,247,.28)}}
 .dp-tbl .r{{text-align:right}} .dp-tbl .c{{text-align:center}}
 .dp-row{{cursor:pointer}} .dp-row:hover td{{background:rgba(255,255,255,.04)}}
 .dp-tbl td.dp-rec{{white-space:normal;color:var(--muted);line-height:1.7}}
@@ -513,6 +605,22 @@ def generate_html() -> str:
 </div>
 <script>
 (function(){{
+  // 點表頭排序；明細列（hidden）跟著上一列走
+  document.addEventListener('click', function(e){{
+    var th = e.target.closest('.dp-tbl th');
+    if (!th) return;
+    var tb = th.closest('table').tBodies[0], i = Array.prototype.indexOf.call(th.parentNode.children, th);
+    var d = th.dataset.d === '1' ? -1 : 1;
+    th.parentNode.querySelectorAll('th').forEach(function(x){{ delete x.dataset.d; }});
+    th.dataset.d = d;
+    var g = [];
+    Array.prototype.forEach.call(tb.rows, function(tr){{ if (tr.hidden && g.length) g[g.length-1].push(tr); else g.push([tr]); }});
+    var key = function(tr){{ var c = tr.cells[i]; if (!c) return ''; var v = c.dataset.v !== undefined ? c.dataset.v : c.textContent.trim();
+      var t = String(v).replace(/[,+%]/g, ''); return t !== '' && isFinite(t) ? +t : v; }};
+    g.sort(function(a, b){{ var x = key(a[0]), y = key(b[0]);
+      return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'zh-Hant')) * d; }});
+    g.forEach(function(rs){{ rs.forEach(function(tr){{ tb.appendChild(tr); }}); }});
+  }});
   var box = document.getElementById('dpBody'), now = box.innerHTML;
   document.getElementById('dpDate').addEventListener('change', function(){{
     if (this.selectedIndex === 0) {{ box.innerHTML = now; return; }}
