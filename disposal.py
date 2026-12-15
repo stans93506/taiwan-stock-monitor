@@ -24,6 +24,8 @@ import daily_report
 import new_high
 
 CACHE_FILE = Path(__file__).parent / "disposal_cache.json"
+DATA_DIR = Path(__file__).parent / "disposal_data"   # 每天一份結果，供頁面選日期
+KEEP_DAYS = 60
 _H = daily_report._H
 _CN = {c: i for i, c in enumerate("一二三四五六七八九十", 1)} | {"十一": 11, "十二": 12, "十三": 13, "十四": 14}
 
@@ -327,7 +329,7 @@ def current(cache: dict, base: str) -> list[dict]:
     """base（最近交易日）仍在處置，或已公布、尚未開始的股票；同一檔只留最後一次"""
     best = {}
     for p in cache["pun"]:
-        if p["end"] >= base and p["end"] > best.get(p["code"], {}).get("end", ""):
+        if p["ann"] <= base and p["end"] >= base and p["end"] > best.get(p["code"], {}).get("end", ""):
             best[p["code"]] = p
     return sorted(best.values(), key=lambda p: (p["end"], p["code"]))
 
@@ -361,13 +363,8 @@ def _cond_html(r: dict) -> str:
     return "<br>".join(out)
 
 
-def generate_html() -> str:
-    cache = new_high._load_json(CACHE_FILE, {})
-    if not cache.get("pun"):
-        return "<div class='no-data'>處置股資料尚未取得</div>"
-    last = min(cache["last"].values())
-    days = [d for d in new_high._day_files() if d <= last][-100:]
-    px = {d: new_high._load_json(new_high.PRICE_DIR / f"{d}.json", {}) for d in days}
+def section(cache: dict, days: list[str], px: dict) -> str:
+    """以 days 最後一天為基準的三張表（每天存一份到 DATA_DIR，供選日期看舊的）"""
     names = new_high._load_json(new_high.NAMES_FILE, {}) | {p["code"]: p["name"] for p in cache["pun"]}
     base = days[-1]
     nx = _next_days(base, 12)
@@ -408,8 +405,31 @@ def generate_html() -> str:
                  f"<td class='r'>{mn} 分</td><td>{_md(p['start'])}</td><td>{_md(p['end'])}</td><td>{_md(out)}</td><td>{st}</td>"
                  f"<td>{p['why']}｜{p['nth']}</td></tr>")
     n1, n2 = (sum(1 for r in rows if r["k"] == k) for k in (1, 2))
-    return f"""
-<style>
+    return f"""<div class="dp-n">注意公告截至 {_md(base)}，預測適用 {_md(nx[0])} 交易日</div>
+<div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}
+<div class="dp-h">再 2 次注意就處置（{n2} 檔）</div>{table(2)}
+<div class="dp-h">目前處置中（{len(cur)} 檔）</div>
+<div style="overflow-x:auto"><table class="dp-tbl"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th>處置原因</th></tr></thead><tbody>{body}</tbody></table></div>
+"""
+
+
+def generate_html() -> str:
+    cache = new_high._load_json(CACHE_FILE, {})
+    if not cache.get("pun"):
+        return "<div class='no-data'>處置股資料尚未取得</div>"
+    last = min(cache["last"].values())
+    days = [d for d in new_high._day_files() if d <= last][-100:]
+    px = {d: new_high._load_json(new_high.PRICE_DIR / f"{d}.json", {}) for d in days}
+    html = section(cache, days, px)
+    DATA_DIR.mkdir(exist_ok=True)
+    f = DATA_DIR / f"{days[-1]}.html"
+    if not f.exists() or f.read_text(encoding="utf-8") != html:
+        f.write_text(html, encoding="utf-8")
+    saved = sorted((p.stem for p in DATA_DIR.glob("*.html")), reverse=True)
+    for d in saved[KEEP_DAYS:]:
+        (DATA_DIR / f"{d}.html").unlink()
+    opts = "".join(f"<option value='{d}'>{d[:4]}/{d[4:6]}/{d[6:]}</option>" for d in saved[:KEEP_DAYS])
+    return f"""<style>
 .dp-n{{font-size:.8rem;color:var(--muted);font-weight:400}}
 .dp-h{{font-weight:700;margin:1.1rem 0 .3rem}}
 .dp-tbl{{width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums}}
@@ -421,13 +441,24 @@ def generate_html() -> str:
 .dp-up,.dp-hot{{color:#ff6b6b}} .dp-dn{{color:#4caf50}} .dp-near{{color:#ffd54f;font-weight:700}}
 .dp-in{{font-size:.75rem;color:#ffd54f;border:1px solid #ffd54f;border-radius:.25rem;padding:0 .25rem}}
 </style>
-<div><b>處置股</b> <span class="dp-n">注意公告截至 {_md(base)}，預測適用 {_md(nx[0])} 交易日</span></div>
-<div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}
-<div class="dp-h">再 2 次注意就處置（{n2} 檔）</div>{table(2)}
-<div class="dp-h">目前處置中（{len(cur)} 檔）</div>
-<div style="overflow-x:auto"><table class="dp-tbl"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th>處置原因</th></tr></thead><tbody>{body}</tbody></table></div>
+<div class="nh-bar" style="display:flex;align-items:center;gap:.8rem;margin-bottom:.3rem"><b>處置股</b>
+  <select id="dpDate" style="background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:.35rem;padding:.2rem .5rem">{opts}</select>
+  <span class="dp-n">日期＝注意公告日，預測的是下一個交易日</span></div>
+<div id="dpBody">{html}</div>
 <div class="dp-n" style="margin-top:1rem;line-height:1.8">
 <b>怎麼會被處置：</b>連續 3 個交易日依第 1 款公布注意；或依第 1～8 款，連續 5 日、10 日內 6 日、30 日內 12 日。處置公布後重新計次。處置 5 個交易日、約每 2 分鐘撮合一次；計算期間曾因當沖過高（第 13 款）被公布注意，則為 7 日。近 30 個交易日內第 2 次以上處置，每筆委託都要先收足款券；第 1 次只限單筆 10 張或累計 30 張以上。<br>
 <b>條件代號：</b>① 6 日累積漲跌幅過大；② 30／60／90 日漲跌幅過大；③④ 6 日累積漲跌幅偏大且爆量或週轉率過高。只列①的股票，要第 1 款才算數。點個股可看近 30 個交易日的注意紀錄。<br>
 <b>限制：</b>觸發價是依現行條文自行估算，假設大盤與類股當天平盤，不是交易所預告；大盤當天大漲或大跌，門檻會跟著移動。上櫃的全體平均算法未公開，誤差比上市大。第 5～8 款（券商集中度、本益比、券資比等）無法事先估算。以證交所、櫃買中心公告為準。
-</div>"""
+</div>
+<script>
+(function(){{
+  var box = document.getElementById('dpBody'), now = box.innerHTML;
+  document.getElementById('dpDate').addEventListener('change', function(){{
+    if (this.selectedIndex === 0) {{ box.innerHTML = now; return; }}
+    box.innerHTML = '<div class="dp-n">載入中…</div>';
+    fetch('disposal_data/' + this.value + '.html').then(function(r){{ if (!r.ok) throw 0; return r.text(); }})
+      .then(function(t){{ box.innerHTML = t; }})
+      .catch(function(){{ box.innerHTML = '<div class="dp-n">載入失敗，此日期沒有資料</div>'; }});
+  }});
+}})();
+</script>"""
