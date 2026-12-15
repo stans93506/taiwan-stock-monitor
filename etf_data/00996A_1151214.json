@@ -2,9 +2,9 @@
   "etf_code": "00996A",
   "etf_name": "主動兆豐台灣豐收",
   "date": "115/12/14",
-  "nav_per_unit": 0.0,
-  "nav_total": 0.0,
-  "units": 0.0,
+  "nav_per_unit": 8.67,
+  "nav_total": 4219000000.0,
+  "units": 486899000.0,
   "holdings": [
     {
       "code": "2330",
@@ -313,5 +313,5 @@
       "weight": 0.02
     }
   ],
-  "fetch_time": "16:50"
+  "fetch_time": "08:08"
 }
