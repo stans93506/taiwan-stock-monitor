@@ -31,11 +31,14 @@ _CN = {c: i for i, c in enumerate("一二三四五六七八九十", 1)} | {"十�
 
 # 異常標準：k1=第1款累積漲跌幅；k1b=第1款較低門檻（要加起迄價差 gap 元）；k34=第3、4款累積漲跌幅
 # c2=第2款（天數, 漲跌幅, 差幅）；turn=第4款（週轉率, 差幅）；pe=本益比達此值或負值不看類股；lots/mturn=第3款最低量
+# c5=第5款（券商張數, 占比, 占比上限）；c6=第6款（本益比, 淨值比, 成交張數, 產業淨值比倍數）；c7=第7款（券資比, 融資使用率, 融券使用率）
 RULE = {
     "上市": {"k1": 32, "k1b": 25, "gap": 50, "k34": 25, "c2": ((30, 100, 85), (60, 130, 110), (90, 160, 135)),
-             "c2ex": (25, 20), "turn": (10, 5), "pe": 60, "lots": 500, "mturn": 0.1, "cap": 0},
+             "c2ex": (25, 20), "turn": (10, 5), "pe": 60, "lots": 500, "mturn": 0.1, "cap": 0,
+             "c5": (500, 25, 35), "c6": (60, 6, 3000, 4), "c7": (20, 25, 15)},
     "上櫃": {"k1": 30, "k1b": 23, "gap": 40, "k34": 27, "c2": ((30, 100, 80), (60, 140, 80), (90, 160, 80)),
-             "c2ex": (27, 15), "turn": (5, 3), "pe": 65, "lots": 300, "mturn": 1, "cap": 8e7},
+             "c2ex": (27, 15), "turn": (5, 3), "pe": 65, "lots": 300, "mturn": 1, "cap": 8e7,
+             "c5": (300, 20, 30), "c6": (65, 4, 2000, 2), "c7": (10, 20, 10)},
 }
 
 
@@ -104,8 +107,10 @@ def _fetch(cache: dict, today: datetime) -> None:
     ):
         for x in _get(url):
             info[str(x[k_code]).strip()] = [mk, x[k_sec], _num(x[k_cap]), _num(x[k_sh])]
-    pe = {r[0]: _num(r[5]) for r in _get("https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d", selectType="ALL", date=day).get("data", [])}
-    pe |= {r[0]: _num(r[2]) for r in _get("https://www.tpex.org.tw/www/zh-tw/afterTrading/peQryDate", date=f(day))["tables"][0]["data"]}
+    tw = _get("https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d", selectType="ALL", date=day).get("data", [])
+    tp = _get("https://www.tpex.org.tw/www/zh-tw/afterTrading/peQryDate", date=f(day))["tables"][0]["data"]
+    pe = {r[0]: _num(r[5]) for r in tw} | {r[0]: _num(r[2]) for r in tp}
+    pb = {r[0]: _num(r[6]) for r in tw} | {r[0]: _num(r[6]) for r in tp}
     x0 = new_high._day_files()[-100:][0]
     ex = {}
     for r in _get("https://www.twse.com.tw/rwd/zh/exRight/TWT49U", startDate=x0, endDate=day).get("data", []):
@@ -114,7 +119,7 @@ def _fetch(cache: dict, today: datetime) -> None:
         ex[f"{r[1]}_{_iso(r[0])}"] = _num(r[4])
     if len(info) < 1500 or len(pe) < 1500:
         raise ValueError(f"基本資料不完整（{len(info)} 檔、本益比 {len(pe)} 檔）")
-    cache.update(base_day=day, info=info, pe=pe, ex=ex)
+    cache.update(base_day=day, info=info, pe=pe, pb=pb, ex=ex)
 
 
 def update() -> None:
@@ -289,6 +294,19 @@ def forecast(cache: dict, days: list[str], px: dict) -> list[dict]:
             mult[mk].append(v / avg)
         if sh:
             turn[mk].append(v * 1e5 / sh)
+    # 第 6 款：全體、產業依發行股數加權的本益比、淨值比（＝總市值 ÷ 總盈餘、總淨值）
+    pb_all, w = cache.get("pb", {}), defaultdict(lambda: [0.0, 0.0, 0.0])
+    for c, _ in today:
+        mk, sec, _, sh = cache["info"][c]
+        cap = px[base][c][0] * (sh or 0)
+        if (b := pb_all.get(c)) and b > 0:
+            for g in (mk, (mk, sec)):
+                w[g][0] += cap
+                w[g][1] += cap / b
+        if (e := cache["pe"].get(c)) and e > 0:
+            w[mk, "pe"][0] += cap
+            w[mk, "pe"][2] += cap / e
+    avg = lambda g, i: w[g][0] / w[g][i] if w[g][i] else 0
     rows = []
     for code, k, why, seq, only1 in cand:
         mk, _, _, sh = cache["info"][code]
@@ -321,6 +339,15 @@ def forecast(cache: dict, days: list[str], px: dict) -> list[dict]:
             v3 = max(m * s59 / (60 - m), R["lots"], R["mturn"] / 100 * sh / 1000)
             v4 = max(R["turn"][0], sum(turn[mk]) / len(turn[mk]) + R["turn"][1]) / 100 * sh / 1000
             r["vol"] = (round(v3), round(v4))
+        pe, b = cache["pe"].get(code), pb_all.get(code)
+        e6, pb6, lots6, ind6 = R["c6"]
+        if b and sh:
+            ok_pe = lambda p: pe is None or pe < 0 or (pe * p / close >= e6 and pe * p / close >= 2 * avg((mk, "pe"), 2))
+            ok_pb = lambda p: b * p / close >= pb6 and b * p / close >= 2 * avg(mk, 1)
+            p6 = next((p for p in tick if ok_pe(p) and ok_pb(p)), None)
+            p_ind = next((p for p in tick if b * p / close >= ind6 * avg((mk, cache["info"][code][1]), 1)), None)
+            r["c6"] = {"p": p6, "ind": p_ind, "vol": round(max(lots6, 0.05 * sh / 1000)), "pe": pe, "pb": b,
+                       "bad": "、".join(x for x, f in (("本益比", ok_pe), ("淨值比", ok_pb)) if not f(tick[-1]))}
     far = lambda r: min([abs(p / r["close"] - 1) if p else 0 for k, (_, p) in r["cond"].items() if k == 1 or not r["only1"]], default=9)
     return sorted(rows, key=lambda r: (r["k"], far(r), r["code"]))
 
@@ -343,24 +370,53 @@ _md = lambda d: f"{int(d[4:6])}/{int(d[6:])}"
 def _cond_html(r: dict) -> str:
     if r["close"] is None:
         return "<span class='dp-n'>最近交易日沒有成交資料，無法試算</span>"
-    out = []
-    for key in ((1,) if r["only1"] else (1, 2, 34)):
+    R, close, nx = RULE[r["mk"]], r["close"], _md(r["next"])
+
+    def price(key):
         c = r["cond"].get(key)
         if not c:
-            if key == 1:
-                out.append(f"① <span class='dp-n'>{_md(r['next'])} 漲跌停內達不到</span>")
-            continue
+            return None
         kind, p = c
         if kind == "all":
-            t = "<b class='dp-hot'>任何收盤價都符合</b>"
-        else:
-            pct = (p / r["close"] - 1) * 100
-            t = (f"<b class='{'dp-up' if kind == 'up' else 'dp-dn'}'>收盤 {'≥' if kind == 'up' else '≤'} {p:g}</b>"
-                 f" <span class='dp-n'>（{pct:+.1f}%）</span>")
-        if key == 34:
-            t += f" <span class='dp-n'>且量 ≥ {min(r['vol']):,} 張</span>" if r.get("vol") else ""
-        out.append(f"{_MARK[key]} {t}")
-    return "<br>".join(out)
+            return "<b class='dp-hot'>漲跌停都符合</b>"
+        return (f"<b class='{'dp-up' if kind == 'up' else 'dp-dn'}'>收盤 {'≥' if kind == 'up' else '≤'} {p:g}</b>"
+                f"<span class='dp-n'>（{(p / close - 1) * 100:+.1f}%）</span>")
+
+    no = lambda m, why="漲跌停內達不到": f"<div class='dp-c dp-off'>{m} 不符合（{nx} {why}）</div>"
+    line = lambda m, t: f"<div class='dp-c'>{m} {t}</div>"
+    out = []
+    p1 = price(1)
+    out.append(line("①", p1 + "<span class='dp-n'>；6 日累積漲跌幅與全體、同類股平均差 20% 以上（假設大盤平盤試算）</span>") if p1 else no("①"))
+    if r["only1"]:
+        out.append("<div class='dp-n' style='margin:.15rem 0'>這檔要第 1 款才會最快處置；以下各款也會被公布注意，計入連 5 日、10 日內 6 次等</div>")
+    if p2 := price(2):
+        out.append(line("②", p2 + "<span class='dp-n'>；30／60／90 日起迄漲跌幅過大</span>"))
+    p34, (v3, v4) = price(34), r.get("vol", (0, 0))
+    if p34:
+        t3, t4 = R["turn"]
+        lot5, pct5, cap5 = R["c5"]
+        cr, fr, sr = R["c7"]
+        out += [
+            line("③", f"{p34}；量 ≥ {v3:,} 張<span class='dp-n'>（60 日均量 5 倍以上，且放大倍數比全市場平均高 4 倍）</span>"),
+            line("④", f"{p34}；量 ≥ {v4:,} 張<span class='dp-n'>（週轉率 ≥ {t3}%，且比全市場平均高 {t4} 個百分點）</span>"),
+            line("⑤", f"{p34}<span class='dp-n'>；單一券商當日買進或賣出 &gt; {lot5} 張，且占總量 &gt; {pct5}%（每多一家分點加 1%，上限 {cap5}%）</span>"),
+            line("⑦", f"{p34}<span class='dp-n'>；前一交易日券資比 ≥ {cr}% 且是近 6 日最低的 4 倍以上，融資使用率 ≥ {fr}%、融券使用率 ≥ {sr}%，"
+                      "券資比不低於前二交易日</span>"),
+        ]
+    else:
+        out.append(no("③④⑤⑦"))
+    c6 = r.get("c6")
+    if not c6:
+        out.append(no("⑥", "缺本益比或淨值比資料"))
+    elif c6["p"] is None:
+        out.append(no("⑥", f"{c6['bad']}達不到"))
+    else:
+        e6, pb6, lots6, ind6 = R["c6"]
+        p = "<b class='dp-hot'>漲跌停都符合</b>" if c6["p"] <= close * .9 + 1e-6 else f"<b class='dp-up'>收盤 ≥ {c6['p']:g}</b>"
+        ind = f"收盤 ≥ {c6['ind']:g} 時淨值比達產業平均 {ind6} 倍" if c6["ind"] else f"淨值比達產業平均 {ind6} 倍（{nx} 達不到）"
+        out.append(line("⑥", f"{p}；量 ≥ {c6['vol']:,} 張<span class='dp-n'>（本益比為負或 ≥ {e6} 倍、淨值比 ≥ {pb6} 倍，都要是全體加權平均 2 倍以上；"
+                              f"週轉率 ≥ 5%、成交 ≥ {lots6:,} 張）。另須符合其一：{ind}；或單一券商、單一投資人買賣金額 ≥ 1 億元且占 10% 以上</span>"))
+    return "".join(out)
 
 
 def section(cache: dict, days: list[str], px: dict) -> str:
@@ -376,7 +432,8 @@ def section(cache: dict, days: list[str], px: dict) -> str:
         body = ""
         for r in (x for x in rows if x["k"] == k):
             r["next"] = nx[0]
-            prog = "".join(f"<td class='c{' dp-near' if need - n == k and name in r['why'] else ''}'>{n}/{need}</td>"
+            prog = "".join(f"<td class='c' title='{n}/{need}'><span class='dp-box{' dp-near' if need - n == k and name in r['why'] else ''}'>"
+                           + "<i class='on'></i>" * min(n, need) + "<i></i>" * max(need - n, 0) + "</span></td>"
                            for name, n, need, _ in r["hits"])
             rec = "　".join(f"{_md(d)}：第 {'、'.join(map(str, c))} 款" for d, c in reversed(r["rec"]))
             close = "—" if r["close"] is None else f"{r['close']:g}"
@@ -384,7 +441,7 @@ def section(cache: dict, days: list[str], px: dict) -> str:
             body += (f"<tr class='dp-row' onclick=\"var n=this.nextElementSibling;n.hidden=!n.hidden\"><td>{badge(r['mk'])}</td>"
                      f"<td><b style='color:#4fc3f7'>{r['code']}</b></td><td>{names.get(r['code'], '')}"
                      f"{' <span class=dp-in>處置中</span>' if r['code'] in in_pun else ''}</td><td class='r'>{close}</td>"
-                     f"<td>{_cond_html(r)}</td><td>{_md(nx[k])}<br><span class='dp-n'>{'第1次' if r['nth'] == 1 else '第2次以上'}・{'7天' if r['len'] == 7 else '5天起'}</span></td>{prog}</tr>"
+                     f"<td class='dp-cond'>{_cond_html(r)}</td><td>{_md(nx[k])}<br><span class='dp-n'>{'第1次' if r['nth'] == 1 else '第2次以上'}・{'7天' if r['len'] == 7 else '5天起'}</span></td>{prog}</tr>"
                      f"<tr hidden><td colspan='10' class='dp-rec'>會以「{'、'.join(r['why'])}」處置{cum}<br>近 30 個交易日注意紀錄：{rec}</td></tr>")
         if not body:
             return "<div class='dp-n' style='padding:.5rem 0'>目前沒有</div>"
@@ -438,6 +495,10 @@ def generate_html() -> str:
 .dp-tbl .r{{text-align:right}} .dp-tbl .c{{text-align:center}}
 .dp-row{{cursor:pointer}} .dp-row:hover td{{background:rgba(255,255,255,.04)}}
 .dp-tbl td.dp-rec{{white-space:normal;color:var(--muted);line-height:1.7}}
+.dp-tbl td.dp-cond{{white-space:normal;min-width:30rem;max-width:44rem;line-height:1.55}}
+.dp-c{{margin:.1rem 0 .3rem}} .dp-off{{color:var(--muted);opacity:.7}}
+.dp-box{{display:inline-flex;gap:2px}} .dp-box i{{width:9px;height:9px;border:1px solid #5c6b80;border-radius:2px}}
+.dp-box i.on{{background:#4fc3f7;border-color:#4fc3f7}} .dp-box.dp-near i.on{{background:#ffd54f;border-color:#ffd54f}}
 .dp-up,.dp-hot{{color:#ff6b6b}} .dp-dn{{color:#4caf50}} .dp-near{{color:#ffd54f;font-weight:700}}
 .dp-in{{font-size:.75rem;color:#ffd54f;border:1px solid #ffd54f;border-radius:.25rem;padding:0 .25rem}}
 </style>
@@ -447,8 +508,8 @@ def generate_html() -> str:
 <div id="dpBody">{html}</div>
 <div class="dp-n" style="margin-top:1rem;line-height:1.8">
 <b>怎麼會被處置：</b>連續 3 個交易日依第 1 款公布注意；或依第 1～8 款，連續 5 日、10 日內 6 日、30 日內 12 日。處置公布後重新計次。處置 5 個交易日、約每 2 分鐘撮合一次；計算期間曾因當沖過高（第 13 款）被公布注意，則為 7 日。近 30 個交易日內第 2 次以上處置，每筆委託都要先收足款券；第 1 次只限單筆 10 張或累計 30 張以上。<br>
-<b>條件代號：</b>① 6 日累積漲跌幅過大；② 30／60／90 日漲跌幅過大；③④ 6 日累積漲跌幅偏大且爆量或週轉率過高。只列①的股票，要第 1 款才算數。點個股可看近 30 個交易日的注意紀錄。<br>
-<b>限制：</b>觸發價是依現行條文自行估算，假設大盤與類股當天平盤，不是交易所預告；大盤當天大漲或大跌，門檻會跟著移動。上櫃的全體平均算法未公開，誤差比上市大。第 5～8 款（券商集中度、本益比、券資比等）無法事先估算。以證交所、櫃買中心公告為準。
+<b>條件代號：</b>① 6 日累積漲跌幅過大；② 30／60／90 日漲跌幅過大；③～⑤、⑦ 6 日累積漲跌幅偏大，且爆量、週轉率高、券商集中或券資比放大；⑥ 本益比、淨值比過高且週轉率高。方塊是已累計／需要的天數，黃色是最快會處置的那一條。點個股可看近 30 個交易日的注意紀錄。<br>
+<b>限制：</b>觸發價是依現行條文自行估算，假設大盤與類股當天平盤，不是交易所預告；大盤當天大漲或大跌，門檻會跟著移動。上櫃的全體平均算法未公開，誤差比上市大。⑤⑦ 與 ⑥ 的券商、投資人條件要看當天分點與信用交易資料，只列門檻、無法判斷會不會達到。以證交所、櫃買中心公告為準。
 </div>
 <script>
 (function(){{
