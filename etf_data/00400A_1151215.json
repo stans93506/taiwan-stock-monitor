@@ -2,8 +2,8 @@
   "etf_code": "00400A",
   "etf_name": "主動國泰動能高息",
   "date": "115/12/15",
-  "nav_per_unit": 10.47,
-  "nav_total": 26323000000.0,
+  "nav_per_unit": 10.12,
+  "nav_total": 25455000000.0,
   "units": 2515140000.0,
   "holdings": [
     {
@@ -325,5 +325,5 @@
       "weight": 0.08
     }
   ],
-  "fetch_time": "17:42"
+  "fetch_time": "15:50"
 }
