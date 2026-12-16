@@ -525,18 +525,23 @@ def self_block(cache: dict, days: list[str], px: dict, after: str) -> str:
     for r in rows:
         q = r["q"]
         chg = (q[0] / q[1] - 1) * 100 if q[1] else 0
+        # 近 5 日平均成交額（億）：行情檔沒有成交金額，用 (開+高+低+收)/4 × 成交張數估算
+        amt = [sum(x[:1] + x[2:5]) / 4 * x[5] * 1000 for d in (days + [after])[-5:] if (x := px[d].get(r["code"]))]
+        amt = sum(amt) / len(amt) / 1e8 if amt else 0
+        red = " style='color:#ff6b6b'" if amt < 5 else ""
         met = "、".join("①②③④"[k - 1] for k in r["met"]) or "③～⑦ 價格達標（⑤⑦ 看分點、信用資料）"
         res = ("<b class='dp-hot'>已公布處置</b>" if r["code"] in off else "<span class='dp-n'>未處置</span>" if out_ok
                else "<span class='dp-n'>等待公告</span>")
         body += (f"<tr><td>{badge(r['mk'])}</td><td><b style='color:#4fc3f7'>{r['code']}</b></td><td>{names.get(r['code'], '')}</td>"
                  f"<td class='r'>{q[0]:g}</td><td class='r {'dp-up' if chg > 0 else 'dp-dn' if chg < 0 else ''}' data-v='{chg:.2f}'>{chg:+.2f}%</td>"
+                 f"<td class='r' data-v='{amt:.2f}'{red}>{amt:,.2f} 億</td>"
                  f"<td>{'' if r['maybe'] else '<b>'}{met}{'' if r['maybe'] else '</b>'}</td><td>{'、'.join(r['why'])}</td>"
                  f"<td data-v='{start}'>{_md(start)} 起 {r['len']} 天</td><td>{res}</td></tr>")
-    body = body or f"<tr><td colspan='9' class='dp-n'>{_md(after)} 收盤後，沒有股票達到處置條件</td></tr>"
+    body = body or f"<tr><td colspan='10' class='dp-n'>{_md(after)} 收盤後，沒有股票達到處置條件</td></tr>"
     return (f"<!--SELF--><div class='dp-s dp-s0'><div class='dp-h'>{_md(after)} 收盤後自算：可能進入處置（{len(rows)} 檔）"
             f" <span class='dp-n'>本站依收盤價自行計算，不是官方公告；以 {_md(after)} 晚間證交所、櫃買中心公告為準</span></div>"
             "<div style='overflow-x:auto'><table class='dp-tbl'><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class='r'>收盤</th>"
-            f"<th class='r'>漲跌</th><th>符合</th><th>會以此處置</th><th>預計處置</th><th>官方公告</th></tr></thead><tbody>{body}</tbody></table></div></div><!--/SELF-->")
+            f"<th class='r'>漲跌</th><th class='r' title='近 5 個交易日平均成交金額（依均價 × 張數估算）；未滿 5 億紅字'>近5日均成交額</th><th>符合</th><th>會以此處置</th><th>預計處置</th><th>官方公告</th></tr></thead><tbody>{body}</tbody></table></div></div><!--/SELF-->")
 
 
 def _with_self(html: str, block: str) -> str:
