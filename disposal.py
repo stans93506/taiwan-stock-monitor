@@ -483,7 +483,7 @@ def section(cache: dict, days: list[str], px: dict) -> str:
             body += (f"<tr class='dp-row' onclick=\"var n=this.nextElementSibling;n.hidden=!n.hidden\"><td>{badge(r['mk'])}</td>"
                      f"<td><b style='color:#4fc3f7'>{r['code']}</b></td><td>{names.get(r['code'], '')}"
                      f"{' <span class=dp-in>處置中</span>' if r['code'] in in_pun else ''}</td><td class='r'>{close}</td>"
-                     f"<td class='dp-cond' data-v='{far:.2f}'>{_cond_html(r)}</td><td data-v='{nx[k]}{r['nth']}>{_md(nx[k])}<br><span class='dp-n'>{'第1次' if r['nth'] == 1 else '第2次以上'}・{'7天' if r['len'] == 7 else '5天起'}</span></td>{prog}</tr>"
+                     f"<td class='dp-cond' data-v='{far:.2f}'>{_cond_html(r)}</td><td data-v='{nx[k]}{r['nth']}'>{_md(nx[k])}<br><span class='dp-n'>{'第1次' if r['nth'] == 1 else '第2次以上'}・{'7天' if r['len'] == 7 else '5天起'}</span></td>{prog}</tr>"
                      f"<tr hidden><td colspan='10' class='dp-rec'>會以「{'、'.join(r['why'])}」處置{cum}<br>近 30 個交易日注意紀錄：{rec}</td></tr>")
         if not body:
             return "<div class='dp-n' style='padding:.5rem 0'>目前沒有</div>"
