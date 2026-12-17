@@ -67,15 +67,15 @@
       "weight": 2.76
     },
     {
-      "code": "3044",
-      "name": "健鼎",
-      "shares": 119000,
-      "weight": 2.37
-    },
-    {
       "code": "8996",
       "name": "高力",
       "shares": 52000,
+      "weight": 2.37
+    },
+    {
+      "code": "3044",
+      "name": "健鼎",
+      "shares": 119000,
       "weight": 2.37
     },
     {
@@ -205,5 +205,5 @@
       "weight": 0.21
     }
   ],
-  "fetch_time": "14:39"
+  "fetch_time": "15:13"
 }
