@@ -531,7 +531,7 @@ def section(cache: dict, days: list[str], px: dict) -> str:
                  f"<td class='r' data-v='{amt:.2f}'{red}>{amt:,.2f} 億</td>"
                  f"<td class='r'>{mn} 分</td><td data-v='{p['start']}'>{_md(p['start'])}</td><td data-v='{p['end']}'>{_md(p['end'])}</td>"
                  f"<td data-v='{out}'>{_md(out)}</td><td data-v='{left}'>{st}</td>"
-                 f"<td>{p['why']}｜{p['nth']}</td></tr>")
+                 f"<td>{p['why']}｜{p['nth'].replace('再次處置', '第二次處置')}</td></tr>")
     n1, n2 = (sum(1 for r in rows if r["k"] == k) for k in (1, 2))
     return f"""<div class="dp-n">注意公告截至 {_md(base)}，預測適用 {_md(nx[0])} 交易日</div>
 <div class="dp-s dp-s1"><div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}</div>
