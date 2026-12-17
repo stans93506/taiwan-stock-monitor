@@ -478,6 +478,12 @@ def _cond_html(r: dict) -> str:
     return "".join(out)
 
 
+def _amt5(px: dict, ds: list[str], code: str) -> float:
+    """ds 這幾天的平均成交額（億）：行情檔沒有成交金額，用 (開+高+低+收)/4 × 成交張數估算"""
+    amt = [sum(x[:1] + x[2:5]) / 4 * x[5] * 1000 for d in ds if (x := px.get(d, {}).get(code))]
+    return sum(amt) / len(amt) / 1e8 if amt else 0
+
+
 def section(cache: dict, days: list[str], px: dict) -> str:
     """以 days 最後一天為基準的三張表（每天存一份到 DATA_DIR，供選日期看舊的）"""
     names = new_high._load_json(new_high.NAMES_FILE, {}) | {p["code"]: p["name"] for p in cache["pun"]}
@@ -519,7 +525,10 @@ def section(cache: dict, days: list[str], px: dict) -> str:
         st = (f"<b class='dp-dn'>{_md(nx[0])} 出關</b>" if not left else
               f"<b class='dp-hot'>{_md(p['start'])} 開始</b>" if p["start"] > base else f"剩 {left} 天")
         mn = _MIN.get(p["min"], p["min"])
+        amt = _amt5(px, [d for d in days if d <= p["ann"]][-5:], p["code"])
+        red = " style='color:#ff6b6b'" if amt < 5 else ""
         body += (f"<tr><td>{badge(p['mk'])}</td><td><b style='color:#4fc3f7'>{p['code']}</b></td><td>{p['name']}</td>"
+                 f"<td class='r' data-v='{amt:.2f}'{red}>{amt:,.2f} 億</td>"
                  f"<td class='r'>{mn} 分</td><td data-v='{p['start']}'>{_md(p['start'])}</td><td data-v='{p['end']}'>{_md(p['end'])}</td>"
                  f"<td data-v='{out}'>{_md(out)}</td><td data-v='{left}'>{st}</td>"
                  f"<td>{p['why']}｜{p['nth']}</td></tr>")
@@ -528,7 +537,7 @@ def section(cache: dict, days: list[str], px: dict) -> str:
 <div class="dp-s dp-s1"><div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}</div>
 <div class="dp-s dp-s2"><div class="dp-h">再 2 次注意就處置（{n2} 檔）</div>{table(2)}</div>
 <div class="dp-s dp-s3"><div class="dp-h">目前處置中（{len(cur)} 檔）</div>
-<div style="overflow-x:auto"><table class="dp-tbl"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th>處置原因</th></tr></thead><tbody>{body}</tbody></table></div></div>
+<div style="overflow-x:auto"><table class="dp-tbl"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r" title="公布處置當天往前 5 個交易日的平均成交金額（依均價 × 張數估算）；未滿 5 億紅字">近5日均成交額</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th>處置原因</th></tr></thead><tbody>{body}</tbody></table></div></div>
 """
 
 
@@ -544,9 +553,7 @@ def self_block(cache: dict, days: list[str], px: dict, after: str) -> str:
     for r in rows:
         q = r["q"]
         chg = (q[0] / q[1] - 1) * 100 if q[1] else 0
-        # 近 5 日平均成交額（億）：行情檔沒有成交金額，用 (開+高+低+收)/4 × 成交張數估算
-        amt = [sum(x[:1] + x[2:5]) / 4 * x[5] * 1000 for d in (days + [after])[-5:] if (x := px[d].get(r["code"]))]
-        amt = sum(amt) / len(amt) / 1e8 if amt else 0
+        amt = _amt5(px, (days + [after])[-5:], r["code"])
         red = " style='color:#ff6b6b'" if amt < 5 else ""
         met = "、".join("①②③④"[k - 1] for k in r["met"]) or "③～⑦ 價格達標（⑤⑦ 看分點、信用資料）"
         res = ("<b class='dp-hot'>已公布處置</b>" if r["code"] in off else "<span class='dp-n'>未處置</span>" if out_ok
