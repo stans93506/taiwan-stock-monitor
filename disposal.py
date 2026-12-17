@@ -527,11 +527,17 @@ def section(cache: dict, days: list[str], px: dict) -> str:
         mn = _MIN.get(p["min"], p["min"])
         amt = _amt5(px, [d for d in days if d <= p["ann"]][-5:], p["code"])
         red = " style='color:#ff6b6b'" if amt < 5 else ""
+        nth = p["nth"]
+        if nth in ("第二次處置", "再次處置"):   # 官方只分第一次／第二次：自己數公布日含當天 30 個營業日內被處置幾次
+            w = [d for d in days if d < p["ann"]][-29:]
+            n = 1 + len({q["ann"] for q in cache["pun"] if q["code"] == p["code"] and w and w[0] <= q["ann"] < p["ann"]
+                         and q["nth"] != "人工管制撮合"})
+            nth = f"第{'一二三四五六七八九十'[min(max(n, 2), 10) - 1]}次處置"
         body += (f"<tr><td>{badge(p['mk'])}</td><td><b style='color:#4fc3f7'>{p['code']}</b></td><td>{p['name']}</td>"
                  f"<td class='r' data-v='{amt:.2f}'{red}>{amt:,.2f} 億</td>"
                  f"<td class='r'>{mn} 分</td><td data-v='{p['start']}'>{_md(p['start'])}</td><td data-v='{p['end']}'>{_md(p['end'])}</td>"
                  f"<td data-v='{out}'>{_md(out)}</td><td data-v='{left}'>{st}</td>"
-                 f"<td>{p['why']}｜{p['nth'].replace('再次處置', '第二次處置')}</td></tr>")
+                 f"<td>{p['why']}｜{nth}</td></tr>")
     n1, n2 = (sum(1 for r in rows if r["k"] == k) for k in (1, 2))
     return f"""<div class="dp-n">注意公告截至 {_md(base)}，預測適用 {_md(nx[0])} 交易日</div>
 <div class="dp-s dp-s1"><div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}</div>
