@@ -76,7 +76,7 @@ BLS_SERIES = {"NFP": "CES0000000001", "CPI": "CUSR0000SA0", "PPI": "WPSFD4"}
 def _fetch_txo(cache: dict) -> None:
     """期交所「選擇權每日交易行情」：取最近一個交易日的台指選擇權，算各週選的支撐／壓力
     推算價位＝買賣權平價（買權、賣權結算價最接近的履約價 K，K＋買權結算價−賣權結算價）；
-    支撐＝推算價位往下 6% 內賣權未平倉最多的履約價，壓力＝往上 6% 內買權未平倉最多的履約價"""
+    支撐＝推算價位往下 5% 內賣權未平倉最多的履約價，壓力＝往上 5% 內買權未平倉最多的履約價"""
     import csv, io
     rows = None
     d = date.today()
@@ -123,8 +123,8 @@ def _fetch_txo(cache: dict) -> None:
             continue
         k0 = min(ks, key=lambda k: abs(s["st"]["買權"][k] - s["st"]["賣權"][k]))
         F = k0 + s["st"]["買權"][k0] - s["st"]["賣權"][k0]
-        below = [k for k in P if F * 0.94 <= k <= F and P[k] > 0]
-        above = [k for k in C if F <= k <= F * 1.06 and C[k] > 0]
+        below = [k for k in P if F * 0.95 <= k <= F and P[k] > 0]
+        above = [k for k in C if F <= k <= F * 1.05 and C[k] > 0]
         if not below or not above:
             continue
         b, a = max(below, key=lambda k: P[k]), max(above, key=lambda k: C[k])
@@ -390,8 +390,8 @@ def build_events() -> list[dict]:
     for sid, o in cache.get("txo", {}).items():
         add(date.fromisoformat(o["exp"]), "13:30", "txo", f"{o['kind']}結算",
             f"{sid}｜資料日 {o['data'][5:].replace('-', '/')}；推算價位 {o['F']:,}；"
-            f"下方（推算價位往下 6% 內）賣權未平倉最多 {o['put_k']:,}（{o['put_oi']:,} 口），"
-            f"上方（往上 6% 內）買權未平倉最多 {o['call_k']:,}（{o['call_oi']:,} 口）；"
+            f"下方（推算價位往下 5% 內）賣權未平倉最多 {o['put_k']:,}（{o['put_oi']:,} 口），"
+            f"上方（往上 5% 內）買權未平倉最多 {o['call_k']:,}（{o['call_oi']:,} 口）；"
             f"賣權共 {o['put_tot']:,} 口、買權共 {o['call_tot']:,} 口，"
             f"Put/Call {o['put_tot'] / o['call_tot'] * 100:.1f}%；資料來源：期交所選擇權每日交易行情",
             info=f"支撐 {o['put_k']:,}（{o['put_oi']:,}口）｜壓力 {o['call_k']:,}（{o['call_oi']:,}口）")
