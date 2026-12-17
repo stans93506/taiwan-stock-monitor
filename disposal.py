@@ -42,6 +42,19 @@ RULE = {
 }
 
 
+# 證交所 115/12/17 公告、12/18 起：第 1 款改為 6 日累積漲跌幅 > 35% 且差幅 ≥ 30%，刪除「25% 加 50 元價差」那一項
+# （櫃買中心尚未公告同步修改，上櫃維持原標準）
+K1_NEW = {"上市": ("20261218", {"k1": 35, "d1": 30, "gap": None})}
+
+
+def k1_rule(mk: str, day: str) -> dict:
+    """第 1 款門檻：k1 累積漲跌幅、d1 差幅、gap 起迄價差（None 表示沒有這一項）"""
+    R = RULE[mk]
+    base = {"k1": R["k1"], "d1": 20, "gap": R["gap"]}
+    start, new = K1_NEW.get(mk, ("99999999", {}))
+    return base | new if day >= start else base
+
+
 def _iso(roc: str) -> str:
     """115.12.14、115/12/14、115年12月14日 → 20261214"""
     y, m, d = re.findall(r"\d+", roc)[:3]
@@ -161,6 +174,7 @@ class Market:
     def __init__(self, cache: dict, days: list[str], px: dict, ahead: bool):
         # ahead=True：days 最後一天是已收盤的今天，要試算明天，所以各期間少取一天（明天大盤假設不漲不跌）
         self.info, self.pe, self.ahead, self.days, self.px = cache["info"], cache["pe"], ahead, days, px
+        self.target = _next_days(days[-1], 1)[0] if ahead else days[-1]   # 被判斷的那一天（規則依日期）
         ex, self.ret = cache.get("ex", {}), {}
         codes = [c for c in px[days[-1]] if c in self.info]
         for c in codes:
@@ -222,12 +236,14 @@ class Market:
             return out
         sgn = 1 if cum > 0 else -1
         first = self.px[self.days[-self.n6]].get(c)
-        if self._diff_ok(c, cum, self.avg6, 20):
-            over_b = abs(cum) >= R["k1b"] if R["cap"] else abs(cum) > R["k1b"]
-            if abs(cum) > R["k1"] or (over_b and first and abs(price - first[0]) >= R["gap"]):
+        K = k1_rule(self.info[c][0], self.target)
+        if abs(cum) > K["k1"] and self._diff_ok(c, cum, self.avg6, K["d1"]):
+            out[1] = sgn
+        elif K["gap"] and first and abs(price - first[0]) >= K["gap"] and self._diff_ok(c, cum, self.avg6, 20):
+            if abs(cum) >= R["k1b"] if R["cap"] else abs(cum) > R["k1b"]:
                 out[1] = sgn
-            if abs(cum) > R["k34"]:
-                out[34] = sgn
+        if abs(cum) > R["k34"] and self._diff_ok(c, cum, self.avg6, 20):
+            out[34] = sgn
         for n, lim, need in R["c2"]:
             v, mean = self.per[n]
             if c not in v:
@@ -426,7 +442,10 @@ def _cond_html(r: dict) -> str:
     line = lambda m, t: f"<div class='dp-c'>{m} {t}</div>"
     out = []
     p1 = price(1)
-    out.append(line("①", p1 + "<span class='dp-n'>；6 日累積漲跌幅與全體、同類股平均差 20% 以上（假設大盤平盤試算）</span>") if p1 else no("①"))
+    K = k1_rule(r["mk"], r["next"])
+    k1t = f"6 日累積漲跌幅 &gt; {K['k1']}%、與全體及同類股平均差 {K['d1']}% 以上" + (
+        f"（或 &gt; {R['k1b']}% 且 6 日起迄價差 ≥ {K['gap']} 元、差 20% 以上）" if K["gap"] else "")
+    out.append(line("①", p1 + f"<span class='dp-n'>；{k1t}，假設大盤平盤試算</span>") if p1 else no("①"))
     if r["only1"]:
         out.append("<div class='dp-n' style='margin:.15rem 0'>這檔要第 1 款才會最快處置；以下各款也會被公布注意，計入連 5 日、10 日內 6 次等</div>")
     if p2 := price(2):
@@ -604,7 +623,7 @@ def generate_html() -> str:
   <span class="dp-n">日期＝注意公告日，預測的是下一個交易日</span></div>
 <div id="dpBody">{html}</div>
 <div class="dp-n" style="margin-top:1rem;line-height:1.8">
-<b>怎麼會被處置：</b>連續 3 個交易日依第 1 款公布注意；或依第 1～8 款，連續 5 日、10 日內 6 日、30 日內 12 日。處置公布後重新計次。處置 5 個交易日、約每 2 分鐘撮合一次；計算期間曾因當沖過高（第 13 款）被公布注意，則為 7 日。近 30 個交易日內第 2 次以上處置，每筆委託都要先收足款券；第 1 次只限單筆 10 張或累計 30 張以上。<br>
+<b>12/18 起上市新制：</b>第 1 款改為 6 日累積漲跌幅超過 35%、且與全體及同類股平均差 30% 以上，刪除「25% 加 50 元價差」那一項（上櫃尚未公告，維持原標準）。<br><b>怎麼會被處置：</b>連續 3 個交易日依第 1 款公布注意；或依第 1～8 款，連續 5 日、10 日內 6 日、30 日內 12 日。處置公布後重新計次。處置 5 個交易日、約每 2 分鐘撮合一次；計算期間曾因當沖過高（第 13 款）被公布注意，則為 7 日。近 30 個交易日內第 2 次以上處置，每筆委託都要先收足款券；第 1 次只限單筆 10 張或累計 30 張以上。<br>
 <b>條件代號：</b>① 6 日累積漲跌幅過大；② 30／60／90 日漲跌幅過大；③～⑤、⑦ 6 日累積漲跌幅偏大，且爆量、週轉率高、券商集中或券資比放大；⑥ 本益比、淨值比過高且週轉率高。方塊是已累計／需要的天數，黃色是最快會處置的那一條。點個股可看近 30 個交易日的注意紀錄。<br>
 <b>限制：</b>觸發價是依現行條文自行估算，假設大盤與類股當天平盤，不是交易所預告；大盤當天大漲或大跌，門檻會跟著移動。上櫃的全體平均算法未公開，誤差比上市大。⑤⑦ 與 ⑥ 的券商、投資人條件要看當天分點與信用交易資料，只列門檻、無法判斷會不會達到。以證交所、櫃買中心公告為準。
 </div>
