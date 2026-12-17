@@ -115,15 +115,15 @@
       "weight": 1.19
     },
     {
-      "code": "2303",
-      "name": "聯電",
-      "shares": 310000,
-      "weight": 1.03
-    },
-    {
       "code": "3081",
       "name": "聯亞",
       "shares": 18000,
+      "weight": 1.03
+    },
+    {
+      "code": "2303",
+      "name": "聯電",
+      "shares": 310000,
       "weight": 1.03
     },
     {
@@ -205,5 +205,5 @@
       "weight": 0.21
     }
   ],
-  "fetch_time": "17:12"
+  "fetch_time": "08:10"
 }
