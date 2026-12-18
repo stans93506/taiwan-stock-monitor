@@ -543,7 +543,7 @@ def section(cache: dict, days: list[str], px: dict) -> str:
 <div class="dp-s dp-s1"><div class="dp-h">再 1 次注意就處置（{n1} 檔）</div>{table(1)}</div>
 <div class="dp-s dp-s2"><div class="dp-h">再 2 次注意就處置（{n2} 檔）</div>{table(2)}</div>
 <div class="dp-s dp-s3"><div class="dp-h">目前處置中（{len(cur)} 檔）</div>
-<div style="overflow-x:auto"><table class="dp-tbl"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r" title="公布處置當天往前 5 個交易日的平均成交金額（依均價 × 張數估算）；未滿 5 億紅字">近5日均成交額</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th style="width:100%">處置原因</th></tr></thead><tbody>{body}</tbody></table></div></div>
+<div style="overflow-x:auto"><table class="dp-tbl dp-cur"><thead><tr><th>市場</th><th>代碼</th><th>名稱</th><th class="r" title="公布處置當天往前 5 個交易日的平均成交金額（依均價 × 張數估算）；未滿 5 億紅字">近5日均成交額</th><th class="r">撮合</th><th>開始</th><th>結束</th><th>出關日</th><th>狀態</th><th style="width:100%">處置原因</th></tr></thead><tbody>{body}</tbody></table></div></div>
 """
 
 
@@ -614,6 +614,7 @@ def generate_html() -> str:
 .dp-h{{font-weight:700;margin:1.1rem 0 .3rem}}
 .dp-tbl{{width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums}}
 .dp-tbl th,.dp-tbl td{{padding:.4rem .5rem;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap;vertical-align:top}}
+.dp-cur th,.dp-cur td{{padding-left:1.4rem}} .dp-cur th:first-child,.dp-cur td:first-child{{padding-left:.5rem}}
 .dp-tbl th{{color:var(--muted);font-weight:500;cursor:pointer;user-select:none}}
 .dp-tbl th[data-d="1"]::after{{content:" ▲"}} .dp-tbl th[data-d="-1"]::after{{content:" ▼"}}
 .dp-s{{border-radius:.5rem;padding:.2rem .8rem .6rem;margin-top:.9rem;border:1px solid var(--border)}}
