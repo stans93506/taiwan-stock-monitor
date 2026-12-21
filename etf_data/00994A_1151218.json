@@ -127,15 +127,15 @@
       "weight": 1.15
     },
     {
-      "code": "2303",
-      "name": "聯電",
-      "shares": 310000,
-      "weight": 1.03
-    },
-    {
       "code": "3081",
       "name": "聯亞",
       "shares": 18000,
+      "weight": 1.03
+    },
+    {
+      "code": "2303",
+      "name": "聯電",
+      "shares": 310000,
       "weight": 1.03
     },
     {
@@ -175,15 +175,15 @@
       "weight": 0.5
     },
     {
-      "code": "1560",
-      "name": "中砂",
-      "shares": 20000,
-      "weight": 0.48
-    },
-    {
       "code": "6285",
       "name": "啟碁",
       "shares": 50000,
+      "weight": 0.48
+    },
+    {
+      "code": "1560",
+      "name": "中砂",
+      "shares": 20000,
       "weight": 0.48
     },
     {
@@ -199,5 +199,5 @@
       "weight": 0.22
     }
   ],
-  "fetch_time": "14:45"
+  "fetch_time": "17:17"
 }
