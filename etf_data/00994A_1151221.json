@@ -139,15 +139,15 @@
       "weight": 1.05
     },
     {
-      "code": "3008",
-      "name": "大立光",
-      "shares": 6000,
-      "weight": 0.97
-    },
-    {
       "code": "5434",
       "name": "崇越",
       "shares": 60000,
+      "weight": 0.97
+    },
+    {
+      "code": "3008",
+      "name": "大立光",
+      "shares": 6000,
       "weight": 0.97
     },
     {
@@ -211,5 +211,5 @@
       "weight": 0.22
     }
   ],
-  "fetch_time": "16:19"
+  "fetch_time": "16:57"
 }
