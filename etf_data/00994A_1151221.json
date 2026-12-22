@@ -157,15 +157,15 @@
       "weight": 0.7
     },
     {
-      "code": "6285",
-      "name": "啟碁",
-      "shares": 50000,
-      "weight": 0.53
-    },
-    {
       "code": "2368",
       "name": "金像電",
       "shares": 21000,
+      "weight": 0.53
+    },
+    {
+      "code": "6285",
+      "name": "啟碁",
+      "shares": 50000,
       "weight": 0.53
     },
     {
@@ -211,5 +211,5 @@
       "weight": 0.22
     }
   ],
-  "fetch_time": "15:44"
+  "fetch_time": "16:19"
 }
