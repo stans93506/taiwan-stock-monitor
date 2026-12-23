@@ -25,15 +25,15 @@
       "weight": 6.78
     },
     {
-      "code": "2383",
-      "name": "台光電",
-      "shares": 46002,
-      "weight": 6.2
-    },
-    {
       "code": "3017",
       "name": "奇鋐",
       "shares": 66500,
+      "weight": 6.2
+    },
+    {
+      "code": "2383",
+      "name": "台光電",
+      "shares": 46002,
       "weight": 6.2
     },
     {
@@ -115,15 +115,15 @@
       "weight": 1.35
     },
     {
-      "code": "2395",
-      "name": "研華",
-      "shares": 33000,
-      "weight": 1.07
-    },
-    {
       "code": "3081",
       "name": "聯亞",
       "shares": 18000,
+      "weight": 1.07
+    },
+    {
+      "code": "2395",
+      "name": "研華",
+      "shares": 33000,
       "weight": 1.07
     },
     {
@@ -175,15 +175,15 @@
       "weight": 0.48
     },
     {
-      "code": "6691",
-      "name": "洋基工程",
-      "shares": 15000,
-      "weight": 0.35
-    },
-    {
       "code": "3264",
       "name": "欣銓",
       "shares": 60000,
+      "weight": 0.35
+    },
+    {
+      "code": "6691",
+      "name": "洋基工程",
+      "shares": 15000,
       "weight": 0.35
     },
     {
@@ -205,5 +205,5 @@
       "weight": 0.23
     }
   ],
-  "fetch_time": "17:15"
+  "fetch_time": "08:46"
 }
