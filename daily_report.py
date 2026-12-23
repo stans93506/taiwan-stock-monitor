@@ -304,7 +304,11 @@ def _commentary_prompt(rep: dict, extra_lines: list | None = None) -> str:
 def generate_commentary(rep: dict, ai_post, extra_lines: list | None = None) -> str:
     try:
         text = ai_post([{"role": "user", "content": _commentary_prompt(rep, extra_lines)}], temperature=0.4, timeout=90)
-        return re.sub(r"\n{3,}", "\n\n", (text or "").strip())
+        text = re.sub(r"\n{3,}", "\n\n", (text or "").strip())
+        if len(text) < 300 or not text.endswith(("。", "！", "」")):   # 太短或被截斷：不存，下次執行再試
+            print(f"  [當日] AI 評論不完整（{len(text)} 字），下次再試")
+            return ""
+        return text
     except Exception as e:
         print(f"  [當日] AI 評論失敗：{e}")
         return ""

@@ -3912,7 +3912,8 @@ _GROQ_EXCLUDE_COMPOUND = {"groq/compound", "groq/compound-mini"}
 
 # 排除非 chat 模型（語音、guard、embedding 等）
 _GROQ_EXCLUDE_KEYWORDS = ("whisper", "tts", "guard", "safeguard", "embed",
-                           "orpheus", "canopylabs", "distil", "speculative")
+                           "orpheus", "canopylabs", "distil", "speculative",
+                           "allam")   # allam-2-7b：阿拉伯文為主的小模型，中文評論會亂寫、截斷
 
 def _groq_available_models() -> list[str]:
     """查詢 Groq 目前可用 chat 模型清單（快取於 session）"""
