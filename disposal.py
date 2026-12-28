@@ -446,6 +446,8 @@ def _cond_html(r: dict) -> str:
     k1t = f"6 日累積漲跌幅 &gt; {K['k1']}%、與全體及同類股平均差 {K['d1']}% 以上" + (
         f"（或 &gt; {R['k1b']}% 且 6 日起迄價差 ≥ {K['gap']} 元、差 20% 以上）" if K["gap"] else "")
     out.append(line("①", p1 + f"<span class='dp-n'>；{k1t}，假設大盤平盤試算</span>") if p1 else no("①"))
+    if r["only1"] and r["k"] == 1:   # 明天只有第 1 款會進處置，其他款踩中只是多記一次注意，不列
+        return "".join(out)
     if r["only1"]:
         out.append("<div class='dp-n' style='margin:.15rem 0'>這檔要第 1 款才會最快處置；以下各款也會被公布注意，計入連 5 日、10 日內 6 次等</div>")
     if p2 := price(2):
