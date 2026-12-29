@@ -175,15 +175,15 @@
       "weight": 0.4
     },
     {
-      "code": "3264",
-      "name": "欣銓",
-      "shares": 60000,
-      "weight": 0.35
-    },
-    {
       "code": "6691",
       "name": "洋基工程",
       "shares": 15000,
+      "weight": 0.35
+    },
+    {
+      "code": "3264",
+      "name": "欣銓",
+      "shares": 60000,
       "weight": 0.35
     },
     {
@@ -199,5 +199,5 @@
       "weight": 0.25
     }
   ],
-  "fetch_time": "17:15"
+  "fetch_time": "08:51"
 }
