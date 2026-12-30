@@ -97,15 +97,15 @@
       "weight": 2.16
     },
     {
-      "code": "3008",
-      "name": "大立光",
-      "shares": 11000,
-      "weight": 1.87
-    },
-    {
       "code": "6526",
       "name": "達發",
       "shares": 51000,
+      "weight": 1.87
+    },
+    {
+      "code": "3008",
+      "name": "大立光",
+      "shares": 11000,
       "weight": 1.87
     },
     {
@@ -211,5 +211,5 @@
       "weight": 0.01
     }
   ],
-  "fetch_time": "09:08"
+  "fetch_time": "09:42"
 }
