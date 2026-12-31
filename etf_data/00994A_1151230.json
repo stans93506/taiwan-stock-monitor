@@ -127,15 +127,15 @@
       "weight": 1.05
     },
     {
-      "code": "2301",
-      "name": "光寶科",
-      "shares": 111000,
-      "weight": 1.01
-    },
-    {
       "code": "3081",
       "name": "聯亞",
       "shares": 18000,
+      "weight": 1.01
+    },
+    {
+      "code": "2301",
+      "name": "光寶科",
+      "shares": 111000,
       "weight": 1.01
     },
     {
@@ -217,5 +217,5 @@
       "weight": 0.01
     }
   ],
-  "fetch_time": "11:38"
+  "fetch_time": "16:11"
 }
