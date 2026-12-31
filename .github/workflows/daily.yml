@@ -44,11 +44,17 @@ jobs:
       - name: 產生 ETF 績效頁面
         run: python gen_etf_perf.py
 
+      - name: 收集工商時報與經濟日報標題（供產業研究晚報）
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python collect_news_rss.py
+
       - name: 將更新結果 commit 回 repo
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -f index.html 台股監測.html *.json etf_data/ borrow_data/ limit_up_data/ disposal_data/ daily_report/ price_data/ etf_performance.html
+          git add -f news_rss/ || true
           git diff --cached --quiet || git commit -m "自動更新：$(date '+%Y-%m-%d %H:%M') UTC"
           git fetch origin main
           git merge -X ours origin/main --no-edit || true
