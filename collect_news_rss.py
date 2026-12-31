@@ -1,4 +1,4 @@
-"""收集工商時報、經濟日報 RSS 標題，依發布日期累積到 news_rss/YYYY-MM-DD.jsonl（供產業研究晚報使用）。
+"""收集工商時報、經濟日報 RSS 標題，依發布日期累積到 news_rss/YYYY-MM-DD.jsonl（產業研究晚報、新聞催化劑、每日重點新聞共用）。
 
 一行一筆：兩次執行同時 commit 被 git 合併時，檔案仍讀得回來。"""
 import json
@@ -14,7 +14,7 @@ import requests
 
 TW = timezone(timedelta(hours=8))
 OUT = Path("news_rss")
-KEEP_DAYS = 7
+KEEP_DAYS = 14
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36"}
 FEEDS = {
     "工商時報": ("https://www.ctee.com.tw/rss_web/livenews/{}", {
