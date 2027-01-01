@@ -27,6 +27,7 @@ import daily_report
 import new_high
 import disposal
 import econ_calendar
+import spo
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -112,8 +113,6 @@ PREV_DATA_CACHE_FILE         = os.path.join(os.path.dirname(os.path.abspath(__fi
 MONTHLY_PREV_CACHE_FILE      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "monthly_prev_cache.json")
 MONTHLY_CACHE_DAYS = 180  # 保留最近半年的歷史
 EVENT_KEEP_DAYS    = 14   # 法說會：預定日過後保留幾天（追蹤績效用）
-SPO_CACHE_FILE     = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spo_cache.json")
-SPO_CACHE_DAYS     = 90   # 現增：公告到新股掛牌可能跨月，保留 90 天
 REV_HIST_FILE      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rev_hist_cache.json")
 QTR_CUM_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qtr_cum_cache.json")
 REV_HIST_MONTHS    = 60   # 保留最近幾個月的歷史月營收
@@ -1651,9 +1650,6 @@ def save_trs_cache(df_today: pd.DataFrame, existing: list) -> None:
     _save_cache(TRS_CACHE_FILE, df_today, existing,
                 ["股票代碼", "公告日期"])
 
-def load_spo_cache() -> list:
-    return _load_cache(SPO_CACHE_FILE, days=SPO_CACHE_DAYS)
-
 def fetch_spo_payout_dates() -> dict:
     """從 TWSE 公開申購公告頁取得上市/上櫃增資的撥券日，回傳 {股票代號: 撥券日(YYY/MM/DD)}。"""
     import time as _time
@@ -1685,88 +1681,6 @@ def fetch_spo_payout_dates() -> dict:
     except Exception as e:
         print(f"  ⚠️ TWSE 撥券日取得失敗：{e}")
         return {}
-
-def save_spo_cache(df_all: pd.DataFrame, existing: list) -> None:
-    """SPO cache：公告日以最早為準；後續公告若填補了空白的增資股數或認股基準日則更新該欄位。"""
-    def _missing(v):
-        return v is None or (isinstance(v, float) and pd.isna(v))
-
-    # 建立有序 map（以最早入庫的為基礎）
-    existing_map: dict = {}
-    order: list = []
-    for r in existing:
-        k = str(r.get("股票代碼", "")).strip()
-        if k not in existing_map:
-            existing_map[k] = dict(r)
-            order.append(k)
-
-    new_records = [r.to_dict() for _, r in df_all.iterrows()] if df_all is not None and not df_all.empty else []
-    for nr in new_records:
-        k = str(nr.get("股票代碼", "")).strip()
-        if k in existing_map:
-            er = existing_map[k]
-            updated = []
-            if _missing(er.get("增資股數")) and not _missing(nr.get("增資股數")):
-                er["增資股數"] = nr["增資股數"]
-                updated.append(f"增資股數→{nr['增資股數']}")
-            if _missing(er.get("增資上限股數")) and not _missing(nr.get("增資上限股數")):
-                er["增資上限股數"] = nr["增資上限股數"]
-                updated.append(f"增資上限股數→{nr['增資上限股數']}")
-            if not er.get("認股基準日") and nr.get("認股基準日"):
-                er["認股基準日"] = nr["認股基準日"]
-                updated.append(f"認股基準日→{nr['認股基準日']}")
-            if not er.get("撥券日") and nr.get("撥券日"):
-                er["撥券日"] = nr["撥券日"]
-                updated.append(f"撥券日→{nr['撥券日']}")
-            # 舊格式 backward compat：公告原文 → 公告列表
-            if er.get("公告原文") and not er.get("公告列表"):
-                er["公告列表"] = [{"日期": er.get("公告日期", ""), "原文": er.pop("公告原文")}]
-            # 合併新公告（以正規化日期去重，保留最多 5 篇）
-            def _norm_date(d: str) -> str:
-                d = str(d).strip()
-                if len(d) == 7 and d.isdigit():
-                    return f"{d[:3]}/{d[3:5]}/{d[5:7]}"
-                return d
-            nr_anns = nr.get("公告列表") or []
-            er_anns = er.get("公告列表") or []
-            existing_dates = {_norm_date(a.get("日期", "")) for a in er_anns}
-            for ann in nr_anns:
-                if _norm_date(ann.get("日期", "")) not in existing_dates and ann.get("原文"):
-                    er_anns.append(ann)
-                    existing_dates.add(_norm_date(ann.get("日期", "")))
-            er["公告列表"] = er_anns[-5:]  # 最多保留 5 篇
-            if updated:
-                print(f"  [SPO更新] {k} {er.get('公司名稱', '')}: {', '.join(updated)}")
-        else:
-            existing_map[k] = nr
-            order.append(k)
-
-    # 對 cache 裡「有原文但股數為 null」的記錄重新解析（補救新 regex 上線前的舊資料）
-    _reparse_cnt = 0
-    for er in existing_map.values():
-        if not _missing(er.get("增資股數")):
-            continue
-        for ann in (er.get("公告列表") or []):
-            raw = ann.get("原文", "")
-            if not raw:
-                continue
-            _reparsed = _parse_spo_detail(raw)
-            _new_s = _reparsed.get("增資股數")
-            _new_m = _reparsed.get("增資上限股數")
-            if not _missing(_new_s):
-                er["增資股數"] = _new_s
-                er["增資上限股數"] = _new_m or _new_s
-                _reparse_cnt += 1
-                break
-    if _reparse_cnt:
-        print(f"  [SPO重解析] 補齊 {_reparse_cnt} 筆空白股數")
-
-    deduped = [existing_map[k] for k in order]
-    try:
-        with open(SPO_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(deduped, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"  ⚠️ SPO cache 寫入失敗：{e}")
 
 def load_qtr_cache() -> list:
     return _load_cache(QTR_CACHE_FILE)
@@ -4846,6 +4760,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }}
     body {{ background:var(--bg); color:var(--text); font-family:'Segoe UI',sans-serif; }}
     a {{ color:var(--accent); }}
+    .spo-h {{ margin:1rem 1rem .4rem; color:var(--accent); font-weight:700; }}
+    .spo-note {{ margin:.8rem 1rem 0; color:var(--muted); font-size:.8rem; }}
+    .spo-tag {{ font-size:.7rem; padding:.1rem .35rem; border-radius:.3rem; border:1px solid var(--muted); color:var(--muted); white-space:nowrap; }}
+    .spo-today {{ border-color:#ff6b6b; color:#ff6b6b; font-weight:700; }}
+    .spo-anns {{ display:flex; flex-wrap:wrap; gap:1.5rem; }}
+    .spo-anns > div {{ flex:1 1 300px; min-width:0; }}
+    .spo-ann-h {{ font-size:.78rem; color:var(--muted); margin-bottom:.3rem; }}
+    .spo-anns pre {{ white-space:pre-wrap; font-size:.8rem; max-height:420px; overflow-y:auto; margin:0; color:var(--text); }}
     a:hover {{ color:#7ee8e3; }}
 
     /* 導覽 */
@@ -5218,7 +5140,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <!-- ═══ 現增分頁 ═══ -->
   <div id="tab-spo" class="tab-pane">
     <div class="card">
-      <div class="card-header px-3 py-2">現金增資公告（{spo_count} 筆）</div>
+      <div class="card-header px-3 py-2">現金增資（新決議 {spo_new} 筆、追蹤中 {spo_open} 筆）</div>
       <div class="card-body p-0">
         {spo_content}
       </div>
@@ -5301,7 +5223,7 @@ function switchTab(id, btn) {{
   btn.classList.add('active');
   // 先把所有表格的 FixedHeader 停用，避免不同 tab 的表頭互相疊錯
   var _all = ['#revTable','#qtrTable','#trsTable','#monthlyTable','#eventTable',
-              '#etfStockTable','#etfChangeTable','#etfFundTable','#spoTable','#borrowTable'];
+              '#etfStockTable','#etfChangeTable','#etfFundTable','#spoNewTable','#spoTable','#borrowTable'];
   _all.forEach(function(s) {{
     if ($.fn.DataTable.isDataTable(s)) {{
       var _dt = $(s).DataTable();
@@ -5326,7 +5248,7 @@ function switchTab(id, btn) {{
   if (id === 'monthly')  {{ _adj('#monthlyTable'); }}
   if (id === 'event')    {{ _adj('#eventTable'); }}
   if (id === 'etf')      {{ _adj('#etfStockTable'); _adj('#etfChangeTable'); _adj('#etfFundTable'); }}
-  if (id === 'spo')      {{ _adj('#spoTable'); }}
+  if (id === 'spo')      {{ _adj('#spoNewTable'); _adj('#spoTable'); }}
   if (id === 'borrow')   {{ _adj('#borrowTable'); }}
   if (id === 'etfperf') {{
     var fr = document.getElementById('etfPerfFrame');
@@ -6081,52 +6003,32 @@ $(document).ready(function() {{
     $('#borrowTable_filter').hide();
   }}
 
-  // ── 現增表 ──
-  if($('#spoTable').length) {{
-    var _spoColCount = $('#spoTable thead tr th').length;
-    $('#spoTable').DataTable({{
-      paging: false, fixedHeader: true,
-      order: [[3,'desc']],
-      language: {{ search:'搜尋：', lengthMenu:'每頁 _MENU_ 筆', info:'第 _START_-_END_ 筆，共 _TOTAL_ 筆',
-                   zeroRecords:'暫無現增公告', paginate:{{ first:'«',last:'»',next:'>',previous:'<' }} }},
+  // ── 現增表（新決議、進度追蹤）──
+  $('#spoNewTable, #spoTable').each(function() {{
+    var $tb = $(this), nCol = $tb.find('thead th').length;
+    $tb.DataTable({{
+      paging: false, fixedHeader: true, order: [[3,'desc']],
+      language: {{ search:'搜尋：', info:'共 _TOTAL_ 筆', infoEmpty:'共 0 筆', zeroRecords:'沒有符合的現增', emptyTable:'目前沒有' }},
       columnDefs: [{{ targets: 0, orderable: false }}],
     }});
-    $('#spoTable tbody').on('click', 'tr[data-code]', function() {{
-      var $tr   = $(this);
-      var code  = String($tr.data('code'));
-      var name  = String($tr.data('name') || '');
-      var $next = $tr.next('.qtr-detail-panel');
-      if ($next.length) {{ $next.remove(); $tr.removeClass('detail-open'); return; }}
-      $('.qtr-detail-panel', '#spoTable').remove();
-      $('tr[data-code]', '#spoTable').removeClass('detail-open');
-      var anns = (typeof _spoTexts !== 'undefined' && _spoTexts[code]) ? _spoTexts[code] : [];
-      var preStyle = 'white-space:pre-wrap;font-size:.8rem;max-height:420px;overflow-y:auto;'
-        + 'background:transparent;border:none;padding:0;margin:0;color:var(--text)';
-      var inner = '<div class="qtr-detail-title">' + code + '&nbsp;' + name + '&nbsp;公告原文</div>';
-      if (anns.length === 0) {{
-        inner += '<pre style="' + preStyle + '">（無公告原文）</pre>';
-      }} else if (anns.length === 1) {{
-        inner += '<div style="font-size:.78rem;color:var(--muted);margin-bottom:.3rem">' + anns[0].日期 + '</div>'
-          + '<pre style="' + preStyle + '">' + $('<div>').text(anns[0].原文).html() + '</pre>';
-      }} else {{
-        var cols = '';
-        for (var i = 0; i < Math.min(anns.length, 2); i++) {{
-          cols += '<div style="flex:1;min-width:0">'
-            + '<div style="font-size:.78rem;color:var(--muted);margin-bottom:.3rem">' + anns[i].日期 + (i===0?' 首次公告':' 後續公告') + '</div>'
-            + '<pre style="' + preStyle + '">' + $('<div>').text(anns[i].原文).html() + '</pre>'
-            + '</div>';
-        }}
-        inner += '<div style="display:flex;gap:1.5rem">' + cols + '</div>';
-      }}
-      var html = '<tr class="qtr-detail-panel"><td colspan="' + _spoColCount + '" style="padding:0">'
-        + '<div class="qtr-detail-inner">' + inner + '</div></td></tr>';
-      $tr.after(html); $tr.addClass('detail-open');
+    $tb.find('tbody').on('click', 'tr[data-key]', function() {{
+      var $tr = $(this), open = $tr.hasClass('detail-open');
+      $tb.find('.qtr-detail-panel').remove();
+      $tb.find('tr[data-key]').removeClass('detail-open');
+      if (open) return;
+      var esc = function(t) {{ return $('<div>').text(t).html(); }};
+      var inner = '<div class="qtr-detail-title">' + esc($tr.attr('data-name')) + '&nbsp;公告原文</div><div class="spo-anns">'
+        + _spoTexts[$tr.data('key')].map(function(a) {{
+            return '<div><div class="spo-ann-h">' + esc(a[0]) + '</div><pre>' + esc(a[1]) + '</pre></div>';
+          }}).join('') + '</div>';
+      $tr.after('<tr class="qtr-detail-panel"><td colspan="' + nCol + '" style="padding:0"><div class="qtr-detail-inner">'
+        + inner + '</div></td></tr>').addClass('detail-open');
     }});
-  }}
+  }});
 
   // 初始化完畢：停用非預設 tab 的 FixedHeader（預設 tab 為 rev）
   var _nonDefault = ['#qtrTable','#trsTable','#monthlyTable','#eventTable',
-                     '#etfStockTable','#etfChangeTable','#etfFundTable','#spoTable'];
+                     '#etfStockTable','#etfChangeTable','#etfFundTable','#spoNewTable','#spoTable'];
   _nonDefault.forEach(function(s) {{
     if ($.fn.DataTable.isDataTable(s)) {{
       var _dt = $(s).DataTable();
@@ -6355,7 +6257,7 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
                   news_date: str = "",
                   monthly_prev_data: dict = None,
                   etf_html: str = "",
-                  df_spo: pd.DataFrame = None,
+                  spo_tab: tuple = (0, 0, ""),
                   rev_hist_cache: dict = None,
                   prev_full_lookup: dict = None,
                   rev_archive: dict = None,
@@ -7042,85 +6944,7 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
         )
 
     # ── 現增 tab 內容 ──
-    spo_count = 0
-    spo_content = '<div class="no-data">暫無現增公告</div>'
-    if df_spo is not None and not df_spo.empty:
-        def _fmt_date7(d):
-            d = str(d).replace("/", "").strip().zfill(7)
-            if len(d) >= 7:
-                return f"{d[:3]}/{d[3:5]}/{d[5:7]}"
-            return d
-
-        def _fmt_shares(s):
-            if s is None or (isinstance(s, float) and pd.isna(s)):
-                return "-"
-            try:
-                n = int(s)
-                lots = n // 1000
-                return f"{lots:,} 張"
-            except Exception:
-                return str(s)
-
-        # 公告列表 JS map: code → [{日期, 原文}, ...]（向前相容舊的 公告原文 欄位）
-        spo_text_map: dict = {}
-        for _, r in df_spo.sort_values("_排序鍵", ascending=False).iterrows():
-            code = r.get("股票代碼", "")
-            if not code or code in spo_text_map:
-                continue
-            anns = r.get("公告列表")
-            if anns and isinstance(anns, list) and len(anns) > 0:
-                spo_text_map[code] = anns
-            elif r.get("公告原文"):
-                # backward compat
-                d = r.get("公告日期", "")
-                d_disp = f"{d[:3]}/{d[3:5]}/{d[5:7]}" if len(str(d)) == 7 else str(d)
-                spo_text_map[code] = [{"日期": d_disp, "原文": r["公告原文"]}]
-
-        spo_rows_html = []
-        for _, r in df_spo.sort_values("_排序鍵", ascending=False).iterrows():
-            market    = r.get("市場", "")
-            code      = r.get("股票代碼", "")
-            name      = r.get("公司名稱", "")
-            ann_d     = _fmt_date7(r.get("公告日期", ""))
-            max_s     = r.get("增資上限股數")
-            shares_s  = r.get("增資股數")
-            if max_s is not None and not (isinstance(max_s, float) and pd.isna(max_s)):
-                try:
-                    lots = int(max_s) // 1000
-                    shares_disp = f'{lots:,} 張<br><small class="text-muted">（上限）</small>'
-                except Exception:
-                    shares_disp = _fmt_shares(shares_s)
-            else:
-                shares_disp = _fmt_shares(shares_s)
-            rec_date  = r.get("認股基準日", "") or "-"
-            payout_d  = r.get("撥券日", "") or "-"
-            badge = "badge-sii" if market == "上市" else "badge-otc"
-            spo_rows_html.append(
-                f'<tr style="cursor:pointer" data-code="{code}" data-name="{name}">'
-                f'<td><span class="badge {badge}">{market}</span></td>'
-                f"<td><b style='color:#4fc3f7'>{code}</b></td>"
-                f"<td>{name}</td>"
-                f"<td>{ann_d}</td>"
-                f"<td>{shares_disp}</td>"
-                f"<td>{rec_date}</td>"
-                f"<td>{payout_d}</td>"
-                f"</tr>"
-            )
-        spo_count = len(spo_rows_html)
-        spo_text_js = json.dumps(spo_text_map, ensure_ascii=False)
-        spo_content = (
-            f'<script>var _spoTexts = {spo_text_js};</script>'
-            '<div class="table-responsive">'
-            '<table id="spoTable" class="table table-hover mb-0 w-100">'
-            "<thead><tr>"
-            "<th>市場</th><th>代號</th><th>名稱</th>"
-            '<th>公告日</th><th title="上限為全案發行上限；若無上限則顯示原股東認購張數">增資張數</th>'
-            "<th>認股基準日</th>"
-            '<th title="新股上市/掛牌日（來源：TWSE 公開申購公告 或 MOPS 公告文字）">撥券日</th>'
-            "</tr></thead>"
-            f"<tbody>{''.join(spo_rows_html)}</tbody>"
-            "</table></div>"
-        )
+    spo_new, spo_open, spo_content = spo_tab
 
     # ── 封存月下拉 ──
     def _ym_disp(ym_str: str) -> str:
@@ -7244,7 +7068,8 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
         event_count=len(upcoming_evs),
         event_content=event_content,
         etf_html=etf_html or "<div class='text-muted p-3'>ETF 資料尚未取得</div>",
-        spo_count=spo_count,
+        spo_new=spo_new,
+        spo_open=spo_open,
         spo_content=spo_content,
         borrow_rows=borrow_rows,
         borrow_count=borrow_count,
@@ -7258,127 +7083,6 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
 
 
 # ── Playwright t05st02（當日重大訊息）────────────────────────────────
-
-def _parse_spo_detail(text: str) -> dict:
-    """
-    解析現金增資公告文字（第11款格式）。
-    回傳 {增資股數(int|None), 增資上限股數(int|None), 認股基準日(str), 撥券日(str)}
-    - 增資上限股數：全案上限發行股數（「上限為X,XXX仟股」）
-    - 增資股數：優先取「原股東認購」股數（計N股由原股東），fallback 到發行總股數
-    - 認股基準日：現金增資認股基準日（第16條）
-    - 撥券日：新股上市/掛牌日（公告有時會列出，否則留空由 TWSE API 補）
-    """
-    # ── 增資上限股數：「上限為X,XXX仟股」「不超過X,XXX,XXX股」等 ──
-    max_shares = None
-    for _pat, _mul in [
-        (r"上限為\s*([\d,]+)\s*仟股",       1000),
-        (r"上限為\s*([\d,]+)\s*股",         1),
-        (r"上限\s*([\d,]+)\s*仟股",         1000),
-        (r"上限\s*([\d,]+)\s*股",           1),
-        (r"不超過\s*([\d,]+)\s*仟股",       1000),   # 6725 格式：發行總股數不超過2,500仟股
-        (r"不超過\s*([\d,]+)\s*股",         1),       # 6725 格式：發行總股數不超過2,500,000股
-        (r"([\d,]+)\s*仟股為上限",          1000),   # 1711 格式：發行股數 50,000仟股為上限
-        (r"([\d,]+)\s*股為上限",            1),      # 同上，非仟股單位
-    ]:
-        _m = re.search(_pat, text)
-        if _m:
-            try:
-                max_shares = int(_m.group(1).replace(",", "")) * _mul
-            except Exception:
-                pass
-            break
-
-    # ── 增資股數：優先取原股東認購部分 ──
-    shares = None
-
-    # 第11條格式：「計 25,600,000 股由原股東」或「計18,000,000股，由原股東」
-    m = re.search(r"計\s*([\d,]+)\s*股[，,]?\s*由原股東", text)
-    if m:
-        try:
-            shares = int(m.group(1).replace(",", ""))
-        except Exception:
-            pass
-
-    # fallback：發行總股數（第5條）
-    if not shares:
-        for pat in [
-            r"發行總股數[：:]\s*([\d,]+)\s*股",
-            r"增資股數[：:]\s*([\d,]+)",
-            r"本次現金增資股數[：:]\s*([\d,]+)",
-            r"增資發行新股\s*([\d,]+)\s*股",
-        ]:
-            m = re.search(pat, text)
-            if m:
-                try:
-                    shares = int(m.group(1).replace(",", ""))
-                    if shares > 0:
-                        break
-                except Exception:
-                    pass
-                shares = None
-
-    # fallback：「發行普通股X,XXX仟/千股」或「發行總股數:X,XXX仟/千股」格式（數字單位仟/千，需 ×1000）
-    if not shares:
-        for _pat in [
-            r"發行普通股\s*([\d,]+)\s*[仟千]股",
-            r"發行總股數[：:]\s*([\d,]+)\s*[仟千]股",
-            r"股數[：:]\s*發行普通股\s*([\d,]+)\s*[仟千]股",   # 2025 千興格式
-        ]:
-            m = re.search(_pat, text)
-            if m:
-                try:
-                    shares = int(m.group(1).replace(",", "")) * 1000
-                except Exception:
-                    pass
-                break
-
-    # fallback：「發行股數：普通股X,XXX仟股」格式（如 1569 濱川）
-    if not shares:
-        m = re.search(r"發行股數[：:]\s*(?:普通股|新股)?\s*([\d,]+)\s*仟股", text)
-        if m:
-            try:
-                shares = int(m.group(1).replace(",", "")) * 1000
-            except Exception:
-                pass
-
-    # fallback：「發行股數：...上限X,XXX,XXX股」格式（如 1727 中華化）
-    if not shares:
-        m = re.search(r"發行股數[：:][^\n。]{0,30}上限\s*([\d,]+)\s*股", text)
-        if m:
-            try:
-                shares = int(m.group(1).replace(",", ""))
-            except Exception:
-                pass
-
-    # 最終兜底：增資股數 = 增資上限股數（只有上限沒有明確股數時，如 3533 嘉澤）
-    if not shares and max_shares:
-        shares = max_shares
-
-    # ── 認股基準日：現金增資認股基準日（第16條，初始公告必有）──
-    record_date = ""
-    for pat in [
-        r"現金增資認股基準日[：:]\s*(\d{3}/\d{2}/\d{2})",
-        r"認股基準日[：:]\s*(\d{3}/\d{2}/\d{2})",
-    ]:
-        m = re.search(pat, text)
-        if m:
-            record_date = m.group(1)
-            break
-
-    # ── 撥券日：新股上市/掛牌日（後續公告或部分初始公告才有）──
-    payout_date = ""
-    for pat in [
-        r"新股(?:上市|掛牌)(?:日期|日)[：:]\s*(\d{3}/\d{2}/\d{2})",
-        r"預計(?:新股)?(?:上市|掛牌)日期?[：:]\s*(\d{3}/\d{2}/\d{2})",
-        r"預計新股(?:上市|上櫃|掛牌)日?[：:]\s*(\d{3}/\d{2}/\d{2})",
-    ]:
-        m = re.search(pat, text)
-        if m:
-            payout_date = m.group(1)
-            break
-
-    return {"增資股數": shares, "增資上限股數": max_shares, "認股基準日": record_date, "撥券日": payout_date}
-
 
 def _parse_treasury_detail(text: str) -> dict:
     """解析庫藏股公告文字（第35款格式），回傳買回詳情"""
@@ -7492,33 +7196,6 @@ def fetch_t05st02() -> tuple:
     MONTHLY_EXCLUDE = ["解除", "終止", "轉換公司債", "更正"]       # 排除解除注意/可轉債/更正公告
     EVENT_KW        = ["法說會", "投資人說明會", "法人說明會"]     # 法說會公告
     EVENT_EXCLUDE   = ["取消", "延期", "停辦", "更正"]            # 排除取消/延期
-    SPO_KW          = ["辦理現金增資", "現金增資"]                # 現增公告
-    SPO_REQUIRE     = ["辦理", "現金增資發行", "認股基準日"]        # 本公司辦理才需其一（排除「現金增資[外部公司名]」型投資公告）
-    SPO_EXCLUDE     = ["更正", "補正", "認購情形", "實施情況", "辦理情形",
-                       "增資作業已完成", "私募", "無償",           # 非新決議 / 私募 / 無償配股
-                       "代子公司", "代孫公司", "代被投資", "子公司",  # 子/孫公司相關（代發公告、增資子公司）
-                       "存託憑證",                                 # ADR/GDR 配套增資
-                       "重新變更", "變更認股", "變更股款", "變更繳納",  # 後續變更公告
-                       "收足股款",                                 # 增資款收足（已執行完畢，非新決議）
-                       "暫停",                                     # 決議暫停現增（如 4764 雙鍵）
-                       "撤銷",                                     # 撤銷現增（如 7610 聯友金屬）
-                       "撤回",                                     # 自行撤回現增（如 8916 光隆）
-                       "展延",                                     # 申請展延（如 3028 增你強）
-                       "補充公告",                                 # 後續補充公告（如 4977 眾達-KY）
-                       "(修正",                                    # 修正舊決議（如 6834 天二科技）
-                       "(補充",                                    # 括號補充說明（如 8421 旭源 補充發行價格/代收機構）
-                       "調整繳款",                                 # 調整繳款期間（如 1529 樂事綠能）
-                       "行庫訂約", "代收股款",                      # 後續行庫訂約/代收機構公告（如 6998 友上科、3016 嘉晶）
-                       "現金增資子公司",                           # 對子公司進行現增（如 6176 瑞儀）
-                       "放棄認購",                                 # 董事放棄認購（後續公告）
-                       "股款催繳",                                 # 股款催繳通知（後續公告）
-                       "通過認購",                                 # 認購他公司現增（非本公司辦理）
-                       "參與認購",                                 # 參與認購他公司現增（如 3413 京鼎）
-                       "催繳期間屆滿",                             # 增資執行完畢（3540 曜越類）
-                       "股票發放",                                 # 股票發放公告（執行完畢後續）
-                       "調整現金增資",                             # 調整發行價格（後續變更）
-                       "計畫變更",                                 # 資金運用計畫變更案（第16款，非新現增決議）
-                       ]
 
     def _make_js(date_col, time_col, code_col, name_col, desc_col):
         return f"""() => {{
@@ -7614,14 +7291,9 @@ def fetch_t05st02() -> tuple:
                           if r.get("typek", "").strip() in ("sii", "otc")
                           and any(k in r["desc"] for k in EVENT_KW)
                           and not any(x in r["desc"] for x in EVENT_EXCLUDE)]
-            spo02      = [r for r in rows02
-                          if r.get("typek", "").strip() not in ("emg", "rotc")
-                          and any(k in r["desc"] for k in SPO_KW)
-                          and any(req in r["desc"] for req in SPO_REQUIRE)
-                          and not any(x in r["desc"] for x in SPO_EXCLUDE)]
-            print(f" 共 {len(rows02)} 列，季報 {len(seasonal02)} 筆，庫藏股 {len(treasury02)} 筆，月自結 {len(monthly02)} 筆，法說會 {len(event02)} 筆，現增 {len(spo02)} 筆")
+            print(f" 共 {len(rows02)} 列，季報 {len(seasonal02)} 筆，庫藏股 {len(treasury02)} 筆，月自結 {len(monthly02)} 筆，法說會 {len(event02)} 筆")
 
-            if seasonal02 or treasury02 or monthly02 or event02 or spo02:
+            if seasonal02 or treasury02 or monthly02 or event02:
                 all_rows = rows02
 
                 # ── 補掃前一個交易日的 t05st01（捕捉前次執行後才發布的法說會公告）──
@@ -7773,11 +7445,6 @@ def fetch_t05st02() -> tuple:
                                      (r.get("typek","").strip() in ("sii", "otc")
                                       and any(k in r["desc"] for k in EVENT_KW)
                                       and not any(x in r["desc"] for x in EVENT_EXCLUDE))
-                                     or
-                                     (r.get("typek","").strip() not in ("emg","rotc")
-                                      and any(k in r["desc"] for k in SPO_KW)
-                                      and any(req in r["desc"] for req in SPO_REQUIRE)
-                                      and not any(x in r["desc"] for x in SPO_EXCLUDE))
                                  )]
                     if new_today:
                         all_rows = all_rows + new_today
@@ -7865,13 +7532,8 @@ def fetch_t05st02() -> tuple:
                                   if r.get("typek", "").strip() in ("sii", "otc")
                                   and any(k in r["desc"] for k in EVENT_KW)
                                   and not any(x in r["desc"] for x in EVENT_EXCLUDE)]
-                    spo01      = [r for r in rows01
-                                  if r.get("typek", "").strip() not in ("emg", "rotc")
-                                  and any(k in r["desc"] for k in SPO_KW)
-                                  and any(req in r["desc"] for req in SPO_REQUIRE)
-                                  and not any(x in r["desc"] for x in SPO_EXCLUDE)]
-                    print(f" {total} 列，季報 {len(seasonal01)} 筆，庫藏股 {len(treasury01)} 筆，月自結 {len(monthly01)} 筆，法說會 {len(event01)} 筆，現增 {len(spo01)} 筆")
-                    if seasonal01 or treasury01 or monthly01 or event01 or spo01:
+                    print(f" {total} 列，季報 {len(seasonal01)} 筆，庫藏股 {len(treasury01)} 筆，月自結 {len(monthly01)} 筆，法說會 {len(event01)} 筆")
+                    if seasonal01 or treasury01 or monthly01 or event01:
                         all_rows = rows01
                         break
                     print("        (無相關公告，繼續往前)")
@@ -7887,7 +7549,7 @@ def fetch_t05st02() -> tuple:
                 pass
 
     if not all_rows:
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
     seasonal_rows = [r for r in all_rows
                      if r.get("typek", "").strip() not in ("emg", "rotc")
@@ -7908,16 +7570,6 @@ def fetch_t05st02() -> tuple:
                      if r.get("typek", "").strip() in ("sii", "otc")
                      and any(k in r["desc"] for k in EVENT_KW)
                      and not any(x in r["desc"] for x in EVENT_EXCLUDE)]
-    spo_rows      = [r for r in all_rows
-                     if r.get("typek", "").strip() not in ("emg", "rotc")
-                     and any(k in r["desc"] for k in SPO_KW)
-                     and any(req in r["desc"] for req in SPO_REQUIRE)
-                     and not any(x in r["desc"] for x in SPO_EXCLUDE)]
-    if spo_rows:
-        print("    [現增] 匹配公告：")
-        for _r in spo_rows:
-            print(f"      {_r.get('code','').strip()} {_r.get('name','').strip()} | {_r.get('desc','')[:80]}")
-
     # Build requests session with browser cookies
     req_session = requests.Session()
     req_session.verify = False
@@ -8220,59 +7872,7 @@ def fetch_t05st02() -> tuple:
         print(f"    → 去重後 {len(deduped_ev)} 筆")
     df_events = pd.DataFrame(deduped_ev)
 
-    # ── 現增 detail ──
-    spo_result = []
-    if spo_rows:
-        print(f"    現增 detail: 共 {len(spo_rows)} 筆...", end="", flush=True)
-        for p in spo_rows:
-            code   = p["code"].replace("\xa0", "").strip()
-            date_s = p["date"].replace("/", "").replace("\xa0", "").strip()
-            time_s = p["time"].replace(":", "").replace("\xa0", "").strip()
-            market = "上市" if p["typek"].strip() == "sii" else "上櫃"
-
-            # 診斷：印出關鍵識別參數，方便排查 MOPS 拒絕原因
-            if not p.get("seq_no") or not p.get("spoke_date") or not p.get("spoke_time"):
-                print(f"\n    [{code}] 警告：現增 detail 識別參數不完整 "
-                      f"seq_no={p.get('seq_no')!r} "
-                      f"spoke_date={p.get('spoke_date')!r} "
-                      f"spoke_time={p.get('spoke_time')!r}")
-
-            text, _html = _fetch_detail(p)
-            time.sleep(0.5)
-
-            if not text:
-                print(f"\n    [{code}] 現增 detail 無法取得公告原文")
-
-            # 只保留第11款（現金增資新決議），過濾資金運用計畫變更(16款)等後續公告
-            if text and re.search(r'符合條款\s*第\s*(\d+)\s*款', text):
-                clause = re.search(r'符合條款\s*第\s*(\d+)\s*款', text).group(1)
-                if clause != "11":
-                    print(f"    [{code}] 跳過（第{clause}款，非第11款現增）")
-                    continue
-
-            detail = _parse_spo_detail(text) if text else {}
-
-            _ann_body = _extract_mops_body(text)[:4000] if text else ""
-            _ann_date_disp = f"{date_s[:3]}/{date_s[3:5]}/{date_s[5:7]}" if len(date_s) == 7 else date_s
-            spo_result.append({
-                "市場":        market,
-                "股票代碼":    code,
-                "公司名稱":    p["name"].replace("\xa0", "").strip(),
-                "公告日期":    date_s,   # YYYMMDD
-                "公告時間":    time_s,
-                "增資股數":    detail.get("增資股數"),
-                "增資上限股數": detail.get("增資上限股數"),
-                "認股基準日":  detail.get("認股基準日", ""),
-                "撥券日":      detail.get("撥券日", ""),
-                "公告列表":    [{"日期": _ann_date_disp, "原文": _ann_body}] if _ann_body else [],
-                "_排序鍵":     (date_s + time_s.zfill(6)).zfill(13),
-                "未反映":      False,
-            })
-        print(f" {len(spo_result)} 筆")
-
-    df_spo = pd.DataFrame(spo_result)
-
-    return df_qtr, df_trs, df_monthly, df_events, df_spo
+    return df_qtr, df_trs, df_monthly, df_events
 
 
 # ── 主流程 ──────────────────────────────────────────────────────────
@@ -8364,11 +7964,10 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
     df_trs = pd.DataFrame()
     df_monthly = pd.DataFrame()
     df_events_raw = pd.DataFrame()
-    df_spo = pd.DataFrame()
     try:
-        df_t05, df_trs, df_monthly, df_events_raw, df_spo = fetch_t05st02()
+        df_t05, df_trs, df_monthly, df_events_raw = fetch_t05st02()
         if not df_t05.empty:
-            print(f"  季報 {len(df_t05)} 家，庫藏股 {len(df_trs)} 筆，月自結 {len(df_monthly)} 筆，法說會 {len(df_events_raw)} 筆，現增 {len(df_spo)} 筆\n")
+            print(f"  季報 {len(df_t05)} 家，庫藏股 {len(df_trs)} 筆，月自結 {len(df_monthly)} 筆，法說會 {len(df_events_raw)} 筆\n")
             df_qtr = df_t05
         else:
             print("  今日重大訊息暫無季報公告\n")
@@ -8419,28 +8018,12 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
                                 ["股票代碼", "月份", "_排序鍵"])
     df_trs     = _merge_history(df_trs,     load_trs_cache,     save_trs_cache,
                                 ["股票代碼", "公告日期"])
-    # SPO：公告日以最早為準，但後續公告若能補上空白欄位則更新
-    _spo_cache_raw = load_spo_cache()
-    if df_spo is not None and not df_spo.empty:
-        save_spo_cache(df_spo, _spo_cache_raw)  # 傳入全部；save_spo_cache 內部做 merge
-        _spo_cache_raw = load_spo_cache()        # 重讀最新 cache
-    # 用 TWSE 公開申購公告補入撥券日（上市/上櫃增資才有）
-    _twse_payout = fetch_spo_payout_dates()
-    if _twse_payout and _spo_cache_raw:
-        _spo_updated = False
-        for r in _spo_cache_raw:
-            code = str(r.get("股票代碼", "")).strip()
-            if code in _twse_payout and not r.get("撥券日"):
-                r["撥券日"] = _twse_payout[code]
-                print(f"  [SPO撥券日] {code} {r.get('公司名稱','')} → {_twse_payout[code]}")
-                _spo_updated = True
-        if _spo_updated:
-            try:
-                with open(SPO_CACHE_FILE, "w", encoding="utf-8") as _f:
-                    json.dump(_spo_cache_raw, _f, ensure_ascii=False, indent=2)
-            except Exception as _e:
-                print(f"  ⚠️ SPO 撥券日寫入失敗：{_e}")
-    df_spo = pd.DataFrame(_spo_cache_raw) if _spo_cache_raw else pd.DataFrame()
+    print("【現增】公開資訊觀測站重大訊息...")
+    try:
+        spo_tab = spo.render(spo.update(_mops_session("Mozilla/5.0"), fetch_spo_payout_dates()))
+    except Exception as _e:
+        print(f"  ⚠️ 現增頁產生失敗：{_e}")
+        spo_tab = (0, 0, '<div class="no-data">現增資料更新失敗，下一輪會再試</div>')
     df_qtr = _merge_history(df_qtr, load_qtr_cache, save_qtr_cache,
                             ["股票代碼", "季度", "_排序鍵"])
     # 過濾：季度欄空白 → 無法確認是哪一季，一律排除
@@ -8989,7 +8572,7 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
                          events=events, news_date=_news_date_str,
                          monthly_prev_data=monthly_prev_data,
                          etf_html=_etf_html,
-                         df_spo=df_spo,
+                         spo_tab=spo_tab,
                          rev_hist_cache=_rev_hist,
                          prev_full_lookup=prev_full_lookup,
                          rev_archive=_rev_archive,
