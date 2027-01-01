@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-gen_etf_perf.py — ETF 績效比較頁面產生器
+gen_etf_perf.py — ETF 績效比較頁面產生器（上市櫃全部股票型 ETF，新上市的自動加入）
+
+資料來源：
+  每日收盤、除息、分割 → 證交所與櫃買中心整批抓，不逐檔抓
+  新納入 ETF 的歷史股價 → FinMind，每檔只抓一次，每次執行最多補 MAX_NEW_PER_RUN 檔
 
 用法:
-  python gen_etf_perf.py           # 增量更新並產生 etf_performance.html
-  python gen_etf_perf.py --force   # 清除快取，全量重抓
+  python gen_etf_perf.py           # 增量更新並產生 etf_performance.html、etf_perf_data.js
+  python gen_etf_perf.py --force   # 清除快取重抓（歷史股價分批補，要執行數次才齊）
 """
 
-import json, os, re, sys, time
+import hashlib, json, os, re, sys, time
 from datetime import datetime, date, timedelta, timezone
 import requests
 
@@ -16,26 +20,27 @@ import requests
 
 CACHE_FILE  = "etf_perf_cache.json"
 OUTPUT_HTML = "etf_performance.html"
+OUTPUT_DATA = "etf_perf_data.js"   # 走勢資料獨立成檔：內容一天只變一次，頁面每半小時重產也不必重存
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 
-def _active_etfs() -> list:
-    """主動 ETF 清單直接取自 etf_tracker.py 的 ETF_CONFIG（以 AST 解析，免載入其相依套件）"""
-    import ast
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "etf_tracker.py")
-    try:
-        tree = ast.parse(open(path, encoding="utf-8").read())
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "ETF_CONFIG" for t in node.targets):
-                cfg = ast.literal_eval(node.value)
-                return [{"code": c, "name": v["name"], "start": "2024-01-01"} for c, v in cfg.items()]
-    except Exception as e:
-        print(f"  ⚠️ 讀取 etf_tracker ETF_CONFIG 失敗：{e}")
-    return []
-
-# 要追蹤的 ETF；顏色於頁面依勾選順序分配
-ETF_LIST = [
-    {"code": "0050", "name": "元大台灣50", "start": "2003-06-30"},
-] + _active_etfs()
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+# 證交所除息表 2009 年起才有 ETF，更早的 5 筆取自 FinMind
+OLD_DIVS = {
+    "0050": {"2005-05-19": 1.85, "2006-10-26": 4.0, "2007-10-24": 2.5, "2008-10-24": 2.0},
+    "0051": {"2007-11-23": 0.77},
+}
+# 還原後單日漲跌超過此幅度（%）就標示，提醒可能漏了分割或配息；台股有 10% 漲跌停，海外沒有
+WARN_PCT = {"tw": 10.5, "os": 30}
+# 高股息：看簡稱判斷，新 ETF 自動適用；00921 簡稱看不出來，但追蹤的是「龍頭存股」指數。特別股不算
+HIGH_DIV_RE    = re.compile(r"高息|股息|優息|股利|存股|填息|收益|鑫收")
+HIGH_DIV_EXTRA = {"00921"}
+# 市值型：追蹤依市值加權的大盤或大範圍指數（日經225、道瓊是股價加權，不算）。官方沒有這個分類，人工整理，新 ETF 要自己加
+CAP_WEIGHTED = set("""
+0050 0051 0057 006201 006203 006204 006208 00692 00850 00922 00923 009804 009816
+0061 006205 006206 006207 00636 00639 00643 00645 00646 00652 00660 00662 00700 00703 00709 00736 00739 00752 00783
+00858 00885 009800 009806 009810 009811 009812 009813 009814 009823 009826 009829
+""".split())
+MAX_NEW_PER_RUN = 60   # FinMind 免費額度有限，新 ETF 的歷史股價分批補
 
 # 市場指數
 # TWII：Yahoo Finance 抓價格指數，僅當交易日曆（in_chart=False 不顯示）
@@ -94,67 +99,192 @@ def load_cache() -> dict:
 
 def save_cache(cache: dict):
     with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump(cache, f, ensure_ascii=False, indent=2)
+        json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
 
 # ── 資料更新 ──────────────────────────────────────────────────────────────
 
-def fetch_splits(code: str, start: str) -> dict:
-    """分割／反分割：{date: 前價/後價}"""
-    splits = {}
-    for r in finmind_fetch("TaiwanStockSplitPrice", code, start):
-        b, a = float(r.get("before_price") or 0), float(r.get("after_price") or 0)
-        if b > 0 and a > 0:
-            splits[r["date"]] = round(b / a, 2)
-    print(f"  [{code}] 分割 {len(splits)} 筆 {splits if splits else ''}")
-    return splits
+def _tw_now() -> datetime:
+    return datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+
+def _num(v) -> float:
+    try:
+        return float(str(v).replace(",", "").strip())
+    except ValueError:
+        return 0.0
+
+def _roc(s: str) -> str:
+    """115年12月01日、115/12/01 → 2026-12-01"""
+    y, m, d = re.findall(r"\d+", s)[:3]
+    return f"{int(y) + 1911}-{m}-{d}"
+
+def _cols(t: dict, *names) -> list:
+    """證交所／櫃買表格只取指定欄位；欄位改名會丟例外，不會默默取錯欄"""
+    if not t.get("data"):
+        return []
+    f = [x.strip() for x in t["fields"]]
+    idx = [f.index(n) for n in names]
+    return [[str(r[i]).strip() for i in idx] for r in t["data"]]
+
+def _get(url: str, **params) -> dict | list:
+    r = requests.get(url, params=params, headers=UA, timeout=30)
+    r.raise_for_status()
+    return r.json()
 
 
-def update_etf(code: str, name: str, start: str, cache: dict) -> dict:
-    ec = cache.get(code, {"prices": [], "divs": []})
-    prices = ec.get("prices", [])
+def fetch_universe() -> list:
+    """上市櫃股票型 ETF：[{code, name, cat, listed}]。listed 為上市日（上櫃沒有提供，為空字串）。cat：tw 台股／os 海外／atw 主動台股／aos 主動海外。
+    不含債券、槓桿反向、期貨、平衡型，以及外幣加掛（與原幣別同一檔基金）。"""
+    out = []
+    trading = {x["Code"]: x["Name"].strip() for x in _get("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL")}
+    for x in _get("https://openapi.twse.com.tw/v1/opendata/t187ap47_L"):
+        code, kind = x["基金代號"].strip(), x["基金類型"]
+        if code not in trading or code.endswith("B"):   # 彙總表含已下市與尚未上市的；債券 ETF 的類型與股票型相同，只能靠代號分
+            continue
+        if "主動式" in kind and "股票" in kind:
+            pre = "a"
+        elif kind.endswith("成分證券指數股票型基金") or kind.startswith("連結式證券"):
+            pre = ""
+        else:
+            continue
+        out.append({"code": code, "name": trading[code],
+                    "cat": pre + ("os" if x["是否包含國外成分股"] == "是" else "tw"),
+                    "listed": datetime.strptime(str(int(x["上市日期"]) + 19110000), "%Y%m%d").strftime("%Y-%m-%d")})
+    for x in _get("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"):
+        code = x["SecuritiesCompanyCode"].strip()
+        if not re.fullmatch(r"00\d{2,4}A?", code):   # 尾碼 B 債券、C 外幣、D 主動債券、T 平衡、L/R 槓桿反向
+            continue
+        # 櫃買沒有提供成分股別；只含國內成分股的 ETF 才有 10% 漲跌停，含國外的漲停價為 9999.95 以上
+        pre = "a" if code.endswith("A") else ""
+        out.append({"code": code, "name": x["CompanyName"].strip(),
+                    "cat": pre + ("os" if _num(x["NextLimitUp"]) > 9000 else "tw"), "listed": ""})
+    if not any(e["listed"] for e in out) or all(e["listed"] for e in out):
+        raise ValueError("上市或上櫃清單是空的")
+    return sorted(out, key=lambda e: e["code"])
 
-    # 決定從哪天開始增量抓
-    if prices:
-        last = prices[-1][0]
-        fetch_from = (datetime.strptime(last, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
-    else:
-        fetch_from = start
 
-    today = date.today().strftime("%Y-%m-%d")
-    if fetch_from > today:
-        print(f"  [{code}] 已是最新（{prices[-1][0] if prices else '-'}）")
-    else:
-        # 股價（增量）
-        print(f"  [{code}] 抓股價 {fetch_from}~{today}...", end="", flush=True)
-        raw_p = finmind_fetch("TaiwanStockPrice", code, fetch_from)
-        new_p = [[r["date"], float(r["close"])] for r in raw_p if float(r.get("close") or 0) > 0]
-        print(f" +{len(new_p)} 筆")
-        seen = {p[0] for p in prices}
-        for p in new_p:
-            if p[0] not in seen:
-                prices.append(p)
-                seen.add(p[0])
-        prices.sort(key=lambda x: x[0])
+def fetch_day_closes(d: str) -> dict:
+    """某日全部 ETF 收盤價 {code: close}；上市、上櫃都沒有資料（休市或尚未收盤）回傳 {}，只有一邊有則丟例外"""
+    twse, tpex = {}, {}
+    js = _get("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX",
+              response="json", date=d.replace("-", ""), type="0099P")
+    if str(js.get("date")) == d.replace("-", ""):
+        for t in js.get("tables", []):
+            if "每日收盤行情" in (t.get("title") or ""):
+                twse.update({c: _num(p) for c, p in _cols(t, "證券代號", "收盤價")})
+    js = _get("https://www.tpex.org.tw/www/zh-tw/afterTrading/otc",
+              response="json", date=d.replace("-", "/"), type="EW")
+    if str(js.get("date")) == d.replace("-", ""):
+        for t in js.get("tables", []):
+            tpex.update({c: _num(p) for c, p in _cols(t, "代號", "收盤")})
+    if bool(twse) != bool(tpex):
+        raise ValueError(f"{d} 只有{'上市' if twse else '上櫃'}行情")
+    return {**twse, **tpex}
 
-    # 配息、分割（全量但資料量小；每天只抓一次，減少 FinMind 請求）
-    if ec.get("meta_date") != today or "splits" not in ec:
-        print(f"  [{code}] 抓配息...", end="", flush=True)
-        divs = {}
-        # FinMind 偶有同一除息日重複登錄（公告日不同），同一除息日只取一筆，不可加總
-        for r in finmind_fetch("TaiwanStockDividend", code, start):
-            cash = float(r.get("CashEarningsDistribution") or 0) + float(r.get("CashStatutorySurplus") or 0)
-            ex   = (r.get("CashExDividendTradingDate") or "").strip()
-            if cash > 0 and re.match(r"\d{4}-\d{2}-\d{2}", ex):
-                divs[ex] = round(cash, 4)
-        print(f" {len(divs)} 筆")
-        ec["divs"]      = divs
-        ec["splits"]    = fetch_splits(code, start)
-        ec["meta_date"] = today
 
-    ec["prices"] = prices
-    ec["name"]   = name
-    cache[code]  = ec
-    return cache
+def update_actions(act: dict, today: str):
+    """除息與分割（證交所、櫃買整批）。act = {upto, divs:{code:{date:現金}}, splits:{code:{date:前價/後價}}}
+    從上次更新日往前 7 天重抓到今天，一次查一年（證交所查太長會逾時）；失敗會丟例外，下次接著補。"""
+    frm = (datetime.strptime(act["upto"], "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d") if act.get("upto") else "2003-05-05"
+    while frm <= today:
+        to = min(today, frm[:4] + "-12-31")
+        a, b = frm.replace("-", ""), to.replace("-", "")
+        twse = []
+        for path in ("exRight/TWT49U", "split/TWTCAU"):
+            js = _get(f"https://www.twse.com.tw/rwd/zh/{path}", response="json", startDate=a, endDate=b)
+            if js.get("stat") != "OK" and "沒有符合" not in str(js.get("stat")):
+                raise ValueError(f"{path} {a}~{b}: {js.get('stat')}")
+            twse.append(js)
+        tpex = [_get(f"https://www.tpex.org.tw/www/zh-tw/bulletin/{name}", response="json",
+                     startDate=frm.replace("-", "/"), endDate=to.replace("-", "/"))["tables"][0]
+                for name in ("exDailyQ", "etfSplitRslt")]
+        rows  = (_cols(twse[0], "資料日期", "股票代號", "權值+息值")
+                 + _cols(tpex[0], "除權息日期", "代號", "權值+息值"))
+        srows = (_cols(twse[1], "恢復買賣日期", "ETF代號", "停止買賣前收盤價格", "恢復買賣參考價")
+                 + _cols(tpex[1], "恢復買賣日期", "證券代號", "最後交易日之收盤價格", "恢復買賣開始參考價"))
+        for d, code, cash in rows:
+            if code.startswith("00") and _num(cash) > 0:
+                act["divs"].setdefault(code, {})[_roc(d)] = _num(cash)
+        for d, code, before, after in srows:
+            if _num(before) > 0 and _num(after) > 0:
+                act["splits"].setdefault(code, {})[_roc(d)] = round(_num(before) / _num(after), 2)
+        act["upto"] = to
+        print(f"  [除息分割] {frm}~{to}：除息 {len(rows)} 筆、分割 {len(srows)} 筆")
+        frm = f"{int(frm[:4]) + 1}-01-01"
+        time.sleep(1.5)
+
+
+def _last_date(cache: dict, code: str) -> str | None:
+    px = cache.get(code, {}).get("prices")
+    return px[-1][0] if px else None
+
+
+def update_etfs(cache: dict):
+    """更新 ETF 清單、每日收盤、除息分割，並補新 ETF 的歷史股價"""
+    meta = cache.setdefault("_meta", {})
+    act  = cache.setdefault("_actions", {"divs": {}, "splits": {}})
+    now  = _tw_now()
+    today = now.strftime("%Y-%m-%d")
+
+    if meta.get("etf_date") != today:
+        try:
+            meta["etfs"] = fetch_universe()
+            meta["etf_date"] = today
+            print(f"  [清單] 股票型 ETF {len(meta['etfs'])} 檔")
+        except Exception as e:
+            print(f"  [清單] 更新失敗，沿用上次：{e}")
+    codes  = [e["code"] for e in meta.get("etfs", [])]
+    listed = {e["code"]: e["listed"] for e in meta.get("etfs", [])}
+
+    # 每日收盤：從上次的隔天逐日補到今天（收盤後）；抓取失敗就停下來等下次，不留缺口
+    upto = meta.get("upto") or _last_date(cache, "0050") or _last_date(cache, "TWIIR")
+    last = today if now.hour * 100 + now.minute >= 1430 else (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    if upto is None:
+        print("  [收盤] 沒有可用的起始日（指數也沒抓到），下次再補")
+        return
+    days, d = [], datetime.strptime(upto, "%Y-%m-%d") + timedelta(days=1)
+    while d.strftime("%Y-%m-%d") <= last:
+        if d.weekday() < 5:
+            days.append(d.strftime("%Y-%m-%d"))
+        d += timedelta(days=1)
+    try:
+        if days or act.get("upto", "") < upto:
+            update_actions(act, today)   # 先確定除息分割是最新的，才加入新的收盤價，避免漏算配息
+        for d in days:
+            closes = fetch_day_closes(d)
+            if not closes and d == today:
+                print(f"  [收盤] {d} 尚無資料（休市或尚未公布）")
+                break
+            n = 0
+            for c, close in closes.items():   # 依快取而非清單，清單某天缺漏也不會留下缺口
+                if close > 0 and cache.get(c, {}).get("prices"):
+                    cache[c]["prices"].append([d, close])
+                    n += 1
+            upto = d
+            print(f"  [收盤] {d} +{n} 檔")
+            time.sleep(1.5)
+    except Exception as e:
+        print(f"  [收盤／除息分割] 失敗，下次再補：{e}")
+    meta["upto"] = upto
+
+    # 新 ETF 的歷史股價：FinMind 已有最近交易日的資料才抓，避免和每日收盤之間留下缺口
+    new = [c for c in codes if not cache.get(c, {}).get("prices")]
+    if not new:
+        return
+    last_px = _last_date(cache, "0050") or upto
+    try:
+        if not finmind_fetch("TaiwanStockPrice", "0050", last_px):
+            print(f"  [歷史] FinMind 尚無 {last_px} 資料，{len(new)} 檔下次再補")
+            return
+        for c in new[:MAX_NEW_PER_RUN]:
+            px = [[r["date"], float(r["close"])] for r in finmind_fetch("TaiwanStockPrice", c, "2003-01-01")
+                  if float(r.get("close") or 0) > 0 and listed[c] <= r["date"] <= upto]   # FinMind 有上市前的錯價
+            if px:
+                cache[c] = {"prices": sorted(px)}
+            print(f"  [歷史] {c} {len(px)} 筆")
+            time.sleep(0.5)
+    except Exception as e:
+        print(f"  [歷史] 中斷，下次接著補：{e}")
+    print(f"  [歷史] 尚缺 {sum(not cache.get(c, {}).get('prices') for c in codes)} 檔")
 
 # ── 指數資料更新 ──────────────────────────────────────────────────────────
 
@@ -309,6 +439,15 @@ def update_index(idx: dict, cache: dict) -> dict:
 
 # ── 計算含息報酬 ──────────────────────────────────────────────────────────
 
+def _ref_price(prev: list, d: str, divs: dict, splits: dict) -> float:
+    """前一筆 [日期, 收盤] 到 d 的除權息參考價：前收÷分割比例−配息。
+    除息日當天可能沒成交或停市，所以取前一筆之後、到 d 為止的全部事件。"""
+    ref = prev[1]
+    for e in sorted(x for x in {*divs, *splits} if prev[0] < x <= d):
+        ref = ref / splits.get(e, 1.0) - divs.get(e, 0.0)
+    return ref
+
+
 def compute_tr(prices: list, divs: dict, splits: dict = None) -> list:
     """
     prices : [[date_str, close], ...]
@@ -320,42 +459,57 @@ def compute_tr(prices: list, divs: dict, splits: dict = None) -> list:
     result = []
     tr     = 100.0
     prev   = None
-    for date_s, close in prices:
-        div = divs.get(date_s, 0.0)
-        if prev is not None and prev > 0:
-            # 與還原股價相同：以除權息參考價（前收÷分割比例−配息）為基準
-            ref = prev / splits.get(date_s, 1.0) - div
+    for p in prices:
+        if prev is not None:
+            ref = _ref_price(prev, p[0], divs, splits)   # 與還原股價相同：以除權息參考價為基準
             if ref > 0:
-                tr = tr * close / ref
-        result.append([date_s, round(tr, 4)])
-        prev = close
+                tr = tr * p[1] / ref
+        result.append([p[0], round(tr, 4)])
+        prev = p
     return result
 
 # ── 產生 HTML ──────────────────────────────────────────────────────────────
 
+def etf_type(code: str, name: str) -> str:
+    """cap 市值型／div 高股息／空字串 其他"""
+    if code in CAP_WEIGHTED:
+        return "cap"
+    if code in HIGH_DIV_EXTRA or (HIGH_DIV_RE.search(name) and "特別股" not in name):
+        return "div"
+    return ""
+
+
 def generate_html(cache: dict):
     chart_data = []
-    for etf in ETF_LIST:
+    act = cache["_actions"]
+    for etf in cache["_meta"].get("etfs", []):
         code = etf["code"]
-        if code not in cache:
-            continue
-        ec = cache[code]
-        tr = compute_tr(ec["prices"], ec.get("divs", {}), ec.get("splits", {}))
-        px = ec["prices"]
-        chg = None
-        if len(px) >= 2:
-            ref = px[-2][1] / ec.get("splits", {}).get(px[-1][0], 1.0) - ec.get("divs", {}).get(px[-1][0], 0.0)
-            chg = round((px[-1][1] / ref - 1) * 100, 2) if ref > 0 else None
+        px = cache.get(code, {}).get("prices")
         if not px:
             continue
+        divs   = {**OLD_DIVS.get(code, {}), **act["divs"].get(code, {})}
+        splits = act["splits"].get(code, {})
+        tr     = compute_tr(px, divs, splits)
+        chg = None
+        if len(px) >= 2:
+            ref = _ref_price(px[-2], px[-1][0], divs, splits)
+            chg = round((px[-1][1] / ref - 1) * 100, 2) if ref > 0 else None
         chart_data.append({
             "code":   code,
             "name":   etf["name"],
+            "cat":    etf["cat"],
+            "type":   etf_type(code, etf["name"]),
             "close":  px[-1][1],
             "chg":    chg,
             "listed": px[0][0],
+            "asof":   px[-1][0],
             "series": tr,
         })
+        moves = [(b[0], round((b[1] / a[1] - 1) * 100, 1)) for a, b in zip(tr, tr[1:])]
+        warn  = [f"{d} {m:+}%" for d, m in moves if abs(m) > WARN_PCT[etf["cat"][-2:]]]
+        if warn:
+            chart_data[-1]["warn"] = "、".join(warn)
+            print(f"  ⚠️ {code} {etf['name']} 單日漲跌特別大，請確認是否漏了分割：{chart_data[-1]['warn']}")
     for idx in INDEX_LIST:
         if not idx.get("in_chart", True):
             continue
@@ -374,11 +528,22 @@ def generate_html(cache: dict):
             "series":   tr,
         })
 
-    data_json    = json.dumps(chart_data, ensure_ascii=False, separators=(",", ":"))
-    generated_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    # 日期共用一份，各檔只存起始位置與數值（沒成交的日子為 null），檔案約為逐筆存日期的三分之一
+    dates = sorted({d for e in chart_data for d, _ in e["series"]})
+    pos   = {d: i for i, d in enumerate(dates)}
+    for e in chart_data:
+        s = e.pop("series")
+        e["s"] = pos[s[0][0]]
+        e["v"] = [None] * (pos[s[-1][0]] - e["s"] + 1)
+        for d, v in s:
+            e["v"][pos[d] - e["s"]] = round(v, 3)
+    data_js = "window.ETF_PERF=" + json.dumps({"dates": dates, "items": chart_data}, ensure_ascii=False, separators=(",", ":")) + ";"
+    with open(OUTPUT_DATA, "w", encoding="utf-8", newline="\n") as f:
+        f.write(data_js)
 
-    html = HTML_TEMPLATE.replace("'__CHART_DATA__'", data_json)
-    html = html.replace("__GENERATED_AT__", generated_at)
+    html = HTML_TEMPLATE.replace("__DATA_VER__", hashlib.md5(data_js.encode()).hexdigest()[:10])   # 內容有變才換網址，避免讀到舊快取
+    html = html.replace("__DATA_DATE__", max((e["asof"] for e in chart_data if "asof" in e), default="—"))
+    html = html.replace("__GENERATED_AT__", _tw_now().strftime("%Y-%m-%d %H:%M"))
 
     with open(OUTPUT_HTML, "w", encoding="utf-8") as f:
         f.write(html)
@@ -395,24 +560,19 @@ def main():
     else:
         print("（強制模式：清除快取重抓）\n")
 
-    for etf in ETF_LIST:
-        try:
-            cache = update_etf(etf["code"], etf["name"], etf["start"], cache)
-        except Exception as e:
-            print(f"  [{etf['code']}] 錯誤: {e}")
-            import traceback; traceback.print_exc()
-
     for idx in INDEX_LIST:
         try:
             cache = update_index(idx, cache)
         except Exception as e:
             print(f"  [{idx['code']}] 錯誤: {e}")
 
+    update_etfs(cache)   # 需要 TWII 的交易日曆，放在指數之後
+
     save_cache(cache)
     print(f"\n快取已儲存 → {CACHE_FILE}")
 
     generate_html(cache)
-    print(f"HTML 已產生 → {OUTPUT_HTML}")
+    print(f"HTML 已產生 → {OUTPUT_HTML}、{OUTPUT_DATA}")
 
 # ── HTML 模板 ─────────────────────────────────────────────────────────────
 
@@ -434,6 +594,9 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","PingFang TC",sans-serif;padding:16px;min-height:100vh}
 .hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.hdr{flex-wrap:wrap;gap:8px}
+.hdr-l,.add-form{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.add-form{gap:8px}
 .hdr-title{font-size:20px;font-weight:600}
 .hdr-time{font-size:12px;color:var(--txt2)}
 /* chips */
@@ -475,6 +638,12 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
 .ret-lbl{font-size:13px;color:var(--txt2)}
 .ret-val{font-size:15px;font-weight:700}
 /* ETF table */
+.flt-bar{flex-wrap:wrap;justify-content:flex-start}
+#typeFlt{border-left:1px solid var(--bdr);padding-left:12px}
+#etfSearch{margin-left:auto}
+.flt-bar + .tbl-bar{margin-top:0}
+#etfSearch,#addCode{background:var(--bg2);border:1px solid var(--bdr);border-radius:6px;color:var(--txt);font-size:13px;font-family:inherit;padding:6px 10px;width:200px;color-scheme:dark}
+#etfSearch:focus,#addCode:focus{outline:none;border-color:var(--accent)}
 .tbl-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:18px 0 8px}
 .sel-note{font-size:13px;color:var(--txt2);transition:color .2s}
 .sel-note.full{color:var(--gold)} .sel-note.flash{color:var(--warn)}
@@ -494,7 +663,7 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
 .etf-tbl tbody tr:hover{background:var(--bg3)}
 .etf-tbl input{width:16px;height:16px;cursor:pointer;accent-color:var(--accent)}
 .etf-tbl .code{font-weight:700} .etf-tbl .nm{color:var(--txt2);margin-left:4px;font-size:12px}
-.etf-tbl .muted{color:var(--txt2)}
+.etf-tbl .muted{color:var(--txt2)} .etf-tbl .warn{color:var(--gold);margin-left:4px;cursor:help}
 .etf-tbl .more{display:none} .etf-tbl.show-more .more{display:table-cell}
 .etf-tbl .rngcol{background:rgba(74,158,255,.08)} .etf-tbl th.rngcol{color:var(--accent);white-space:nowrap}
 </style>
@@ -502,8 +671,16 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
 <body>
 
 <div class="hdr">
-  <div class="hdr-title">ETF 績效比較</div>
-  <div class="hdr-time">資料更新：__GENERATED_AT__</div>
+  <div class="hdr-l">
+    <div class="hdr-title">ETF 績效比較</div>
+    <form class="add-form" id="addForm">
+      <input type="text" id="addCode" list="addList" placeholder="輸入代號加入比較" autocomplete="off">
+      <button class="more-btn" type="submit">加入</button>
+      <span class="sel-note" id="addMsg"></span>
+    </form>
+    <datalist id="addList"></datalist>
+  </div>
+  <div class="hdr-time">收盤資料到 __DATA_DATE__｜來源：證交所、櫃買中心、FinMind｜更新：__GENERATED_AT__</div>
 </div>
 
 <div class="chips-row" id="chipsRow"></div>
@@ -538,6 +715,11 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
   <div class="ret-list" id="retList"></div>
 </div>
 
+<div class="tbl-bar flt-bar">
+  <div class="range-btns" id="catBtns"></div>
+  <div class="range-btns" id="typeFlt"></div>
+  <input type="search" id="etfSearch" placeholder="搜尋代號或名稱">
+</div>
 <div class="tbl-bar"><span class="sel-note" id="selNote"></span><button class="more-btn" id="moreBtn">更多期間（3/5/10年、年化）▸</button></div>
 <div class="tbl-wrap">
   <table class="etf-tbl" id="etfTbl">
@@ -546,9 +728,13 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
   </table>
 </div>
 
+<script src="etf_perf_data.js?v=__DATA_VER__"></script>
 <script>
-/* ── 注入資料 ──────────────────────────────────────────────────────── */
-const ETF_DATA = '__CHART_DATA__';
+/* ── 讀入資料 ──────────────────────────────────────────────────────── */
+const ETF_DATA = ETF_PERF.items.map(({s, v, ...e}) => ({
+  ...e,
+  series: v.map((x, i) => [ETF_PERF.dates[s + i], x]).filter(p => p[1] !== null),
+}));
 
 /* ── 狀態 ─────────────────────────────────────────────────────────── */
 let activeRange = '1y';
@@ -577,7 +763,7 @@ let navLeft = 0, navRight = 1;
 let navDrag = null;
 let navDragX = 0, navDragL0 = 0, navDragR0 = 0;
 
-let allDates = [];
+let allDates = [], dateIdx = new Map();
 
 /* ── 日期工具 ─────────────────────────────────────────────────────── */
 function rangeStartDate(rng, dates) {
@@ -838,7 +1024,7 @@ function externalLineTooltip({ chart, tooltip }) {
 
 /* ── Navigator ───────────────────────────────────────────────────── */
 let navCtx = null;
-let navPoints = []; // [{color, pts:[{fx,fy}]}]
+const navCache = new Map(); // ETF 代號 → [{fx,fy}]，勾選時才計算
 
 function initNav() {
   const canvas = document.getElementById('navCanvas');
@@ -852,24 +1038,18 @@ function initNav() {
   canvas.height = H * dpr;
   navCtx.scale(dpr, dpr);
 
-  // Precompute scaled points for each ETF
-  // 依日期定位（上市較晚的 ETF 只畫在其上市後區段）
-  const dIdx = new Map(allDates.map((d, i) => [d, i]));
-  const N = Math.max(1, allDates.length - 1);
-  navPoints = ETF_DATA.map(etf => {
-    const vals = etf.series.map(([, v]) => v);
-    const mn = Math.min(...vals), mx = Math.max(...vals), rng = mx - mn || 1;
-    return {
-      etf,
-      code:  etf.code,
-      pts:   etf.series.map(([d, v]) => ({
-        fx: dIdx.get(d) / N,
-        fy: 1 - (v - mn) / rng,
-      })),
-    };
-  });
-
   setupNavEvents();
+}
+
+function navPts(etf) {
+  if (!navCache.has(etf.code)) {
+    // 依日期定位（上市較晚的 ETF 只畫在其上市後區段）
+    const N = Math.max(1, allDates.length - 1);
+    const vals = etf.series.map(([, v]) => v);
+    const mn = Math.min(...vals), rng = Math.max(...vals) - mn || 1;
+    navCache.set(etf.code, etf.series.map(([d, v]) => ({ fx: dateIdx.get(d) / N, fy: 1 - (v - mn) / rng })));
+  }
+  return navCache.get(etf.code);
 }
 
 function drawNav() {
@@ -890,15 +1070,16 @@ function drawNav() {
   navCtx.fillRect(rx, 0, W - rx, H);
 
   // lines
-  for (const nd of navPoints) {
-    if (!activeSet.has(nd.code)) continue;
+  for (const etf of ETF_DATA) {
+    if (!activeSet.has(etf.code)) continue;
+    const pts = navPts(etf);
     navCtx.beginPath();
-    navCtx.strokeStyle = nd.etf.color;
+    navCtx.strokeStyle = etf.color;
     navCtx.lineWidth = 1.5;
     navCtx.globalAlpha = .7;
-    for (let i = 0; i < nd.pts.length; i++) {
-      const px = nd.pts[i].fx * W;
-      const py = PAD + nd.pts[i].fy * (H - PAD * 2);
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i].fx * W;
+      const py = PAD + pts[i].fy * (H - PAD * 2);
       i === 0 ? navCtx.moveTo(px, py) : navCtx.lineTo(px, py);
     }
     navCtx.stroke();
@@ -1086,6 +1267,20 @@ const TBL_COLS = [
   {k:'listed', t:'上市日'},
 ];
 let tblSort = {k: 'code', dir: 1};
+const CATS = {all:'全部', tw:'台股', os:'海外', atw:'主動台股', aos:'主動海外'};
+const TYPES = {all:'不限類型', cap:'市值型', div:'高股息'};
+let tblCat = 'all', tblType = 'all', tblQuery = '';
+const inFlt = (e, cat, type) => !e.is_index && (cat === 'all' || e.cat === cat) && (type === 'all' || e.type === type);
+
+// 市場與類型可同時選；按鈕上的檔數會扣掉另一組已選的條件
+function renderFilters() {
+  const draw = (id, defs, cur, cnt) => {
+    document.getElementById(id).innerHTML = Object.entries(defs).map(([k, t]) =>
+      `<button class="tbtn${k === cur ? ' on' : ''}" data-c="${k}">${t} ${ETF_DATA.filter(e => cnt(e, k)).length}</button>`).join('');
+  };
+  draw('catBtns', CATS,  tblCat,  (e, k) => inFlt(e, k, tblType));
+  draw('typeFlt', TYPES, tblType, (e, k) => inFlt(e, tblCat, k));
+}
 let curPeriod = null;   // 與上方圖表同步的區間 {sd, ed, lbl}
 
 // 含息報酬（與圖表同一條 series）；上市晚於區間起點則回傳 null
@@ -1122,7 +1317,8 @@ function fmtPct(v) {
 }
 
 function renderTable() {
-  const rows = ETF_DATA.filter(e => !e.is_index).map(e => {
+  const rows = ETF_DATA.filter(e => inFlt(e, tblCat, tblType)
+      && `${e.code} ${e.name}`.toUpperCase().includes(tblQuery)).map(e => {
     const r = {etf: e, code: e.code, close: e.close, chg: e.chg, listed: e.listed, cagr: cagrFor(e), rng: rngRet(e)};
     for (const k of ['ytd', '1m', '3m', '6m', '1y', '3y', '5y', '10y', 'all']) r[k] = retFor(e, k);
     return r;
@@ -1153,12 +1349,12 @@ function renderTable() {
         return `<td class="c"><input type="checkbox" data-code="${r.code}"${on ? ' checked' : ''}${!on && full ? ' disabled title="最多同時比較 ' + MAX_SEL + ' 檔"' : ''}></td>`;
       }
       case 'idx':  return `<td class="c muted">${i + 1}</td>`;
-      case 'code': return `<td class="l">${activeSet.has(r.code) ? `<span class="sw" style="background:${r.etf.color}"></span>` : ''}<span class="code">${r.code}</span><span class="nm">${r.etf.name}</span></td>`;
+      case 'code': return `<td class="l">${activeSet.has(r.code) ? `<span class="sw" style="background:${r.etf.color}"></span>` : ''}<span class="code">${r.code}</span><span class="nm">${r.etf.name}</span>${r.etf.warn ? `<span class="warn" title="單日漲跌特別大，可能是溢價劇烈變動，也可能漏了分割：${r.etf.warn}">⚠</span>` : ''}</td>`;
       case 'close': return `<td>${r.close ?? '—'}</td>`;
       case 'listed': return `<td>${fmt(r.listed)}</td>`;
       default:     return `<td class="${(more + ' ' + (c.cls || '')).trim()}">${fmtPct(r[c.k])}</td>`;
     }
-  }).join('') + '</tr>').join('');
+  }).join('') + '</tr>').join('') || `<tr><td class="c muted" colspan="${TBL_COLS.length}">沒有符合的 ETF</td></tr>`;
 }
 
 function flashSelNote() {
@@ -1186,12 +1382,46 @@ function initTable() {
     e.target.checked ? activeSet.add(c) : activeSet.delete(c);
     onSelChange();
   });
+  const onFlt = (id, set) => document.getElementById(id).addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    set(b.dataset.c);
+    renderFilters();
+    renderTable();
+  });
+  onFlt('catBtns', v => tblCat = v);
+  onFlt('typeFlt', v => tblType = v);
+  renderFilters();
+  document.getElementById('etfSearch').addEventListener('input', e => {
+    tblQuery = e.target.value.trim().toUpperCase();
+    renderTable();
+  });
   document.getElementById('moreBtn').addEventListener('click', () => {
     const t = document.getElementById('etfTbl');
     const on = t.classList.toggle('show-more');
     document.getElementById('moreBtn').textContent = `更多期間（3/5/10年、年化）${on ? '▾' : '▸'}`;
   });
   renderTable();
+}
+
+/* ── 輸入代號加入比較 ───────────────────────────────────────────────── */
+function initAdd() {
+  const inp = document.getElementById('addCode'), msg = document.getElementById('addMsg');
+  const etfs = ETF_DATA.filter(e => !e.is_index);
+  document.getElementById('addList').innerHTML = etfs.map(e => `<option value="${e.code}">${e.name}</option>`).join('');
+  document.getElementById('addForm').addEventListener('submit', ev => {
+    ev.preventDefault();
+    const fail = [];
+    for (const c of inp.value.toUpperCase().split(/[\\s,，、]+/).filter(Boolean)) {   // 可一次輸入多檔
+      if (!etfs.some(e => e.code === c)) fail.push(`找不到 ${c}`);
+      else if (activeSet.has(c)) fail.push(`${c} 已在比較中`);
+      else if (selCount() >= MAX_SEL) fail.push(`${c} 未加入，最多 ${MAX_SEL} 檔`);
+      else activeSet.add(c);
+    }
+    msg.textContent = fail.join('；');
+    inp.value = '';
+    onSelChange();
+  });
 }
 
 /* ── 全局更新 ─────────────────────────────────────────────────────── */
@@ -1218,10 +1448,8 @@ function updateAll() {
 
 /* ── 初始化 ───────────────────────────────────────────────────────── */
 function init() {
-  // 取所有 series 的日期聯集並排序，避免指數與 ETF 交易日有些微差異
-  const dateSet = new Set();
-  ETF_DATA.forEach(e => e.series.forEach(([d]) => dateSet.add(d)));
-  allDates = Array.from(dateSet).sort();
+  allDates = ETF_PERF.dates;
+  dateIdx = new Map(allDates.map((d, i) => [d, i]));
 
   syncColors();
   renderChips();
@@ -1237,9 +1465,9 @@ function init() {
   });
 
   // Type buttons
-  document.querySelectorAll('.tbtn').forEach(btn => {
+  document.querySelectorAll('.type-btns .tbtn').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.tbtn').forEach(b => b.classList.remove('on'));
+      document.querySelectorAll('.type-btns .tbtn').forEach(b => b.classList.remove('on'));
       btn.classList.add('on');
       chartType = btn.dataset.t;
       updateAll();
@@ -1267,6 +1495,7 @@ function init() {
 
   initNav();
   initTable();
+  initAdd();
   updateAll();
 }
 
