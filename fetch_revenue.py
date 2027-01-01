@@ -4687,13 +4687,13 @@ def build_event_row(ev: dict) -> str:
     if chg is None:
         chg_cell = "<td style='color:#aaa'>-</td>"
     else:
-        # 台股慣例：漲紅跌綠平盤黑
+        # 台股慣例：漲紅跌綠，平盤用一般字色
         if chg > 0:
             color, sign = "#e53935", "+"
         elif chg < 0:
             color, sign = "#43a047", ""
         else:
-            color, sign = "#000", "+"
+            color, sign = "var(--text)", "+"
         chg_cell = f"<td style='color:{color};font-weight:600'>{sign}{chg:.2f}%</td>"
 
     # 預定日股價備注：
@@ -4870,7 +4870,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .badge-unreact {{ background:#c0392b; color:#fff; font-size:0.7rem; padding:1px 5px; border-radius:4px; vertical-align:middle; }}
 
     /* 表單 */
-    .filter-bar {{ gap:.5rem; flex-wrap:wrap; align-items:center; }}
+    .filter-bar {{ gap:.5rem; flex-wrap:wrap; align-items:center; color:var(--text); }}
     select, input[type=number] {{
       background:var(--surface2); color:var(--text); border:1px solid var(--border);
       border-radius:6px; padding:.3rem .6rem; font-size:0.85rem;
