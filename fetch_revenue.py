@@ -4241,7 +4241,7 @@ def _save_hist_prices(yyyymmdd: str, prices: dict) -> None:
         return
     try:
         cache = _load_hist_price_cache()
-        cache[yyyymmdd] = {k: v for k, v in prices.items() if v}
+        cache[yyyymmdd] = {**cache.get(yyyymmdd, {}), **{k: v for k, v in prices.items() if v}}   # 某來源這輪抓失敗時，保留先前已有的
         # 只保留最新 60 天，防止無限增長
         if len(cache) > 60:
             for old_k in sorted(cache.keys())[:-60]:
