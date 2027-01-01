@@ -15,12 +15,11 @@ import json
 import os
 import re
 import time
-import unicodedata
 from datetime import datetime, timedelta, timezone
-from html.parser import HTMLParser
+
+from mops import fetch_day
 
 CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spo_anns.json")
-MOPS_URL   = "https://mopsov.twse.com.tw/mops/web/ajax_t05st02"
 KEEP_DAYS  = 400   # 公告保留天數（決議到上市可能超過半年）
 NEW_DAYS   = 30    # 「新決議」列出最近幾天
 DONE_DAYS  = 30    # 上市或撤銷後再保留幾天
@@ -30,41 +29,6 @@ OVERLAP    = 3     # 每次重抓最近幾天，補上前幾輪漏掉的
 FIX_RE   = re.compile("更正|補充|補正|修正|修訂|調整|變更")
 # 代子公司公告、對子公司增資、認購別家現增，都不是本公司現增
 OTHER_RE = re.compile(r"[子孫]公司|代(?![收理表])[^,。]{1,60}?(公告|董事會|決議)|參與(?!發行)|私募")
-
-
-# ── 抓取 ─────────────────────────────────────────────────────────────
-class _FormParser(HTMLParser):
-    """每則公告是一個 form，h?0~h?8 依序為名稱、代號、日期、時間、主旨、序號、款別、事實日、說明。"""
-    def __init__(self):
-        super().__init__()
-        self.rows, self._cur = [], None
-
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if tag == "form":
-            self._cur = {}
-        elif tag == "input" and self._cur is not None:
-            if re.fullmatch(r"h\d+", a.get("name") or ""):
-                self._cur[a["name"][-1]] = a.get("value") or ""
-            m = re.search(r'TYPEK\.value="(\w+)"', a.get("onclick") or "")
-            if m and self._cur:
-                self._cur["typek"] = m[1]
-                self.rows.append(self._cur)
-                self._cur = None
-
-
-def fetch_day(session, day) -> list:
-    """抓某一天全部重大訊息；回應不是正常頁面就丟例外，不可當成「沒有公告」。"""
-    r = session.post(MOPS_URL, timeout=30, data={
-        "encodeURIComponent": 1, "step": 1, "step00": 0, "firstin": 1, "off": 1, "TYPEK": "all",
-        "year": day.year - 1911, "month": f"{day.month:02d}", "day": f"{day.day:02d}"})
-    r.raise_for_status()
-    r.encoding = "utf-8"
-    p = _FormParser()
-    p.feed(r.text)
-    if not p.rows and "查無" not in r.text and "無符合" not in r.text:
-        raise RuntimeError("MOPS 回應異常：" + re.sub(r"<[^>]+>|\s+", " ", r.text)[:80])
-    return p.rows
 
 
 # ── 判斷 ─────────────────────────────────────────────────────────────
@@ -102,18 +66,10 @@ def classify(ann: dict):
     return None
 
 
-def _normalize(row: dict) -> dict:
-    n = lambda k: unicodedata.normalize("NFKC", row.get(k, "")).replace("\r", "")
-    return {"code": n("1").strip(), "name": n("0").strip(), "date": n("2"), "time": n("3").zfill(6),
-            "title": re.sub(r"\s+", "", n("4")), "clause": n("6").strip(), "text": n("8").strip(),
-            "market": {"sii": "上市", "otc": "上櫃"}.get(row["typek"])}
-
-
 def pick(rows: list) -> list:
     """從一天的重大訊息挑出上市櫃公司的現增公告。"""
     out = []
-    for row in rows:
-        ann = _normalize(row)
+    for ann in rows:
         stage = classify(ann) if ann["market"] else None
         if stage:
             out.append({**ann, "stage": stage})
@@ -285,7 +241,6 @@ def update(session, payout: dict) -> dict:
             if day >= last:
                 data["through"] = f"{day:%Y-%m-%d} " + (f"{now:%H:%M}" if day == today else "23:59")
             day += timedelta(days=1)
-            time.sleep(1)
     except Exception as e:
         print(f"  ⚠️ 現增：{day:%Y-%m-%d} 抓取失敗，沿用舊資料，下一輪再補：{e}")
     cutoff = f"{now - timedelta(days=KEEP_DAYS):%Y%m%d}"

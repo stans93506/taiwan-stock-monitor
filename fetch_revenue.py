@@ -16,6 +16,7 @@ import io
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import json
+import html as html_mod
 from datetime import datetime, timedelta
 from email.utils import parsedate
 from bs4 import BeautifulSoup
@@ -28,6 +29,8 @@ import new_high
 import disposal
 import econ_calendar
 import spo
+import conf
+import mops
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -1761,31 +1764,9 @@ def load_event_cache() -> list:
         return []
 
 
-def save_event_cache(df_today: pd.DataFrame, existing: list) -> None:
-    """合併今日新法說會與既有 cache，以 (代號, 預定日) 去重後存檔。
-    只存核心欄位（不存股價，每次重跑時重新抓取）。"""
-    KEEP_COLS = ["類型", "代號", "名稱", "預定日", "申請日", "公告時間", "_ann_yyyymmdd"]
-    today_records = []
-    if df_today is not None and not df_today.empty:
-        for r in df_today.to_dict(orient="records"):
-            today_records.append({k: r.get(k, "") for k in KEEP_COLS})
-
-    seen = set()
-    merged = []
-    # existing 先迭代：相同 (代號, 預定日) 保留最早的公告記錄（宣布日不被後來重複公告覆蓋）
-    for r in existing + today_records:
-        sched = str(r.get("預定日", "")).strip()
-        if not sched:
-            continue   # 沒有預定日 → 無效記錄，不寫入 cache
-        key = (str(r.get("代號", "")), sched)
-        if key not in seen:
-            seen.add(key)
-            merged.append(r)
-    try:
-        with open(EVENT_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(merged, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"  ⚠️ event cache 寫入失敗：{e}")
+def save_event_cache(events: list) -> None:
+    with open(EVENT_CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(events, f, ensure_ascii=False, indent=2)
 
 
 def fetch_prev_quarter_t164sb04(df_qtr: pd.DataFrame, force_prev_label: str = None) -> dict:
@@ -4228,7 +4209,8 @@ _otc_batch_mem: dict[str, dict] = {}   # {roc_date: {code: price}}，同次執�
 
 def _fetch_otc_batch(roc_date: str) -> dict:
     """
-    TPEx stk_quote_result.php — 一次取得指定日期所有上櫃收盤價。
+    TPEx afterTrading/otc — 一次取得指定日期所有上櫃收盤價。
+    舊網址 stk_quote_result.php 不理會日期、永遠回最新一天，會把價格存錯日，不可再用。
     roc_date: YYY/MM/DD（民國）。回傳 {code: price}，失敗回傳 {}。
     結果以 in-memory dict 快取，同一日期只打一次 API。
     """
@@ -4237,13 +4219,15 @@ def _fetch_otc_batch(roc_date: str) -> dict:
     result: dict = {}
     try:
         r = requests.get(
-            "https://www.tpex.org.tw/web/stock/aftertrading/daily_close_quotes/"
-            f"stk_quote_result.php?l=zh-tw&d={roc_date}&o=json",
+            "https://www.tpex.org.tw/www/zh-tw/afterTrading/otc"
+            f"?date={int(roc_date[:3]) + 1911}{roc_date[3:]}&type=EW&response=json",
             verify=False, timeout=20,
             headers={"User-Agent": HEADERS["User-Agent"]}
         )
         data = r.json()
         for table in data.get("tables", []):
+            if str(table.get("date", "")).strip() != roc_date:
+                continue   # 回傳的不是指定日期就不用
             for row in table.get("data", []):
                 if len(row) >= 3:
                     c = str(row[0]).strip()
@@ -4499,15 +4483,13 @@ def fetch_investor_conf() -> list:
     return events
 
 
-def fetch_event_calendar(df_events_raw: pd.DataFrame = None) -> list:
+def fetch_event_calendar(events: list) -> list:
     """
-    從 fetch_t05st02() 取得的法說會公告 DataFrame，補查宣布日股價 + 今日股價。
+    為法說會清單補查宣布日股價 + 預定日（或今日）股價。
     回傳按預定日升序排列的 event list。
     """
-    if df_events_raw is None or df_events_raw.empty:
+    if not events:
         return []
-
-    events = df_events_raw.to_dict(orient="records")
 
     print("  → 預定日股價（批次）...", end="", flush=True)
     today_prices, twse_data_date = _fetch_today_prices()
@@ -4534,7 +4516,7 @@ def fetch_event_calendar(df_events_raw: pd.DataFrame = None) -> list:
         2. 歷史 cache（hist_price_cache.json，每次執行累積）
         3. 官方 per-stock API（TWSE STOCK_DAY → TPEx st43）
         4. FinMind 免費 API（備援）
-        5. today_prices 保底（回傳最近可知股價）
+        5. 非交易日改查前一個交易日
         """
         # ① 今日 batch 優先（twse_stale 時跳過：today_prices 可能是前日資料，不得用於今日）
         if ymd == today_ymd and not twse_stale:
@@ -4575,12 +4557,14 @@ def fetch_event_calendar(df_events_raw: pd.DataFrame = None) -> list:
                     _hist_cache.setdefault(ymd, {})[code] = fm
                 return fm
 
-        # ⑥ 最後保底：回傳 today_prices 最近一筆（OTC 入庫延遲或非交易日）
-        # 例外：today_prices 資料是前日（twse_stale）且查的是今日 → 回傳 None，
-        # 不顯示舊日股價冒充今日（寧可顯示 -，下次執行資料更新後自動正確）
-        if ymd == today_ymd and twse_stale:
-            return None
-        return today_prices.get(code)
+        # ⑥ 非交易日（假日公告或場次）→ 用前一個交易日收盤
+        if ymd != today_ymd and ymd not in _hist_cache:
+            prev = max((d for d in _hist_cache if d < ymd), default=None)
+            if prev:
+                return _get_price(code, prev, {})
+
+        # 仍查不到（停牌、尚未收盤）→ 顯示 -，不拿其他日期的價格充數
+        return None
 
     print(f"  → 整合宣布日股價...", end="", flush=True)
     for ev in events:
@@ -4641,6 +4625,10 @@ def build_event_row(ev: dict) -> str:
     type_color = "#1f6feb" if typ == "法說" else "#6e40c9"
     type_badge = (f"<span style='background:{type_color};color:#fff;"
                   f"font-size:.75rem;padding:1px 8px;border-radius:4px;'>{typ}</span>")
+
+    end = ev.get("結束日", "")
+    end_part = f"～{end[4:]}" if end else ""
+    subject = html_mod.escape(ev.get("主旨", ""))
 
     # 預定日距今幾天
     days_part = ""
@@ -4712,13 +4700,14 @@ def build_event_row(ev: dict) -> str:
 
     return (
         f"<tr>"
-        f"<td>{sched}{days_part}</td>"
+        f"<td>{sched}{end_part}{days_part}</td>"
         f"<td>{type_badge}</td>"
         f"<td><b style='color:#4fc3f7'>{code}</b></td>"
         f"<td>{name}</td>"
         + _price_cell(ev.get("宣布日股價"), ann_disp)
         + _price_cell(ev.get("預定日股價"), sched_note)
         + chg_cell
+        + f"<td class='evt-subj' title='{subject}'>{subject}</td>"
         + "</tr>"
     )
 
@@ -4760,6 +4749,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }}
     body {{ background:var(--bg); color:var(--text); font-family:'Segoe UI',sans-serif; }}
     a {{ color:var(--accent); }}
+    .evt-subj {{ max-width:26rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.82rem; color:var(--muted); }}
     .spo-h {{ margin:1rem 1rem .4rem; color:var(--accent); font-weight:700; }}
     .spo-note {{ margin:.8rem 1rem 0; color:var(--muted); font-size:.8rem; }}
     .spo-tag {{ font-size:.7rem; padding:.1rem .35rem; border-radius:.3rem; border:1px solid var(--muted); color:var(--muted); white-space:nowrap; }}
@@ -6915,7 +6905,7 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
 
     _EVT_THEAD = ("<thead><tr>"
                   "<th>預定日</th><th>類型</th><th>代碼</th><th>名稱</th>"
-                  "<th>宣布日股價</th><th>預定日股價</th><th>漲跌%</th>"
+                  "<th>宣布日股價</th><th>預定日股價</th><th>漲跌%</th><th>公告主旨</th>"
                   "</tr></thead>")
 
     def _evt_table(evlist, tid):
@@ -7194,8 +7184,6 @@ def fetch_t05st02() -> tuple:
                        "自結財務", "月份自結", "自結盈餘",
                        "自行結算"]                                  # 月自結：注意交易 / 自結損益公告
     MONTHLY_EXCLUDE = ["解除", "終止", "轉換公司債", "更正"]       # 排除解除注意/可轉債/更正公告
-    EVENT_KW        = ["法說會", "投資人說明會", "法人說明會"]     # 法說會公告
-    EVENT_EXCLUDE   = ["取消", "延期", "停辦", "更正"]            # 排除取消/延期
 
     def _make_js(date_col, time_col, code_col, name_col, desc_col):
         return f"""() => {{
@@ -7287,86 +7275,10 @@ def fetch_t05st02() -> tuple:
                           and not r.get("name", "").strip().endswith("-創")
                           and any(k in r["desc"] for k in MONTHLY_KW)
                           and not any(x in r["desc"] for x in MONTHLY_EXCLUDE)]
-            event02    = [r for r in rows02
-                          if r.get("typek", "").strip() in ("sii", "otc")
-                          and any(k in r["desc"] for k in EVENT_KW)
-                          and not any(x in r["desc"] for x in EVENT_EXCLUDE)]
-            print(f" 共 {len(rows02)} 列，季報 {len(seasonal02)} 筆，庫藏股 {len(treasury02)} 筆，月自結 {len(monthly02)} 筆，法說會 {len(event02)} 筆")
+            print(f" 共 {len(rows02)} 列，季報 {len(seasonal02)} 筆，庫藏股 {len(treasury02)} 筆，月自結 {len(monthly02)} 筆")
 
-            if seasonal02 or treasury02 or monthly02 or event02:
+            if seasonal02 or treasury02 or monthly02:
                 all_rows = rows02
-
-                # ── 補掃前一個交易日的 t05st01（捕捉前次執行後才發布的法說會公告）──
-                # 例：程式在 9:00 跑，但昨天 17:17 有新公告 → t05st02 只顯示今天 → 昨天的漏掉
-                try:
-                    prev_td = datetime.now().date() - timedelta(days=1)
-                    while prev_td.weekday() >= 5:   # 跳過週末
-                        prev_td -= timedelta(days=1)
-                    yr_p, mo_p, dy_p = _to_roc(prev_td)
-                    rows_prev = []
-                    for typek_val in ("sii", "otc"):
-                        page.goto(f"{BASE_URL}/mops/web/t05st01",
-                                  timeout=30000, wait_until="domcontentloaded")
-                        page.wait_for_selector("select[name='month']", timeout=10000)
-                        page.evaluate(f"""() => {{
-                            var y = document.querySelector('input[name="year"]');
-                            if (y) y.value = '{yr_p}';
-                            var m = document.querySelector('select[name="month"]');
-                            if (m) m.value = '{mo_p}';
-                            var b = document.querySelector('select[name="b_date"]');
-                            if (b) b.value = '{dy_p}';
-                            var e = document.querySelector('select[name="e_date"]');
-                            if (e) e.value = '{dy_p}';
-                            var t = document.querySelector('select[name="TYPEK"]');
-                            if (t) t.value = '{typek_val}';
-                        }}""")
-                        page.evaluate("""() => {
-                            var y = document.querySelector('input[name="year"]');
-                            if (y && y.form) y.form.submit();
-                        }""")
-                        try:
-                            page.wait_for_load_state("networkidle", timeout=15000)
-                        except Exception:
-                            pass
-                        for _pg in range(20):
-                            _rp_chunk = page.evaluate(JS_T01)
-                            for _r in _rp_chunk:
-                                if _r.get("desc"):
-                                    _r["desc"] = _ud.normalize("NFKC", _r["desc"])
-                            rows_prev += _rp_chunk
-                            _has_next = page.evaluate("""() => {
-                                for (var a of document.querySelectorAll('a')) {
-                                    if (a.innerText && a.innerText.trim().indexOf('下一頁') !== -1)
-                                        return true;
-                                }
-                                return false;
-                            }""")
-                            if not _has_next:
-                                break
-                            page.evaluate("""() => {
-                                for (var a of document.querySelectorAll('a')) {
-                                    if (a.innerText && a.innerText.trim().indexOf('下一頁') !== -1)
-                                        { a.click(); return; }
-                                }
-                            }""")
-                            try:
-                                page.wait_for_load_state("networkidle", timeout=10000)
-                            except Exception:
-                                break
-                    # 只補入前日的法說會（其他類別已有 event_cache 保留）
-                    event_prev = [r for r in rows_prev
-                                  if r.get("typek", "").strip() in ("sii", "otc")
-                                  and any(k in r["desc"] for k in EVENT_KW)
-                                  and not any(x in r["desc"] for x in EVENT_EXCLUDE)]
-                    if event_prev:
-                        # 去重（以 seq_no 為 key，避免重複加入）
-                        existing_seqs = {r.get("seq_no") for r in all_rows if r.get("seq_no")}
-                        new_ev = [r for r in event_prev if not r.get("seq_no") or r.get("seq_no") not in existing_seqs]
-                        if new_ev:
-                            all_rows = all_rows + new_ev
-                            print(f"\n    ↳ 補入前日({yr_p}/{mo_p}/{dy_p})法說會 {len(new_ev)} 筆")
-                except Exception as _sup_err:
-                    pass   # 補掃失敗不影響主流程
 
                 # ── 補掃今日 t05st01 全類別（t05st02 有顯示上限，每次截斷位置不固定）──
                 try:
@@ -7441,10 +7353,6 @@ def fetch_t05st02() -> tuple:
                                       and any(k in r["desc"] for k in TRS_KW)
                                       and any(k in r["desc"] for k in TRS_REQUIRE)
                                       and not any(x in r["desc"] for x in TRS_EXCLUDE))
-                                     or
-                                     (r.get("typek","").strip() in ("sii", "otc")
-                                      and any(k in r["desc"] for k in EVENT_KW)
-                                      and not any(x in r["desc"] for x in EVENT_EXCLUDE))
                                  )]
                     if new_today:
                         all_rows = all_rows + new_today
@@ -7528,12 +7436,8 @@ def fetch_t05st02() -> tuple:
                                   and not r.get("name", "").strip().endswith("-創")
                                   and any(k in r["desc"] for k in MONTHLY_KW)
                                   and not any(x in r["desc"] for x in MONTHLY_EXCLUDE)]
-                    event01    = [r for r in rows01
-                                  if r.get("typek", "").strip() in ("sii", "otc")
-                                  and any(k in r["desc"] for k in EVENT_KW)
-                                  and not any(x in r["desc"] for x in EVENT_EXCLUDE)]
-                    print(f" {total} 列，季報 {len(seasonal01)} 筆，庫藏股 {len(treasury01)} 筆，月自結 {len(monthly01)} 筆，法說會 {len(event01)} 筆")
-                    if seasonal01 or treasury01 or monthly01 or event01:
+                    print(f" {total} 列，季報 {len(seasonal01)} 筆，庫藏股 {len(treasury01)} 筆，月自結 {len(monthly01)} 筆")
+                    if seasonal01 or treasury01 or monthly01:
                         all_rows = rows01
                         break
                     print("        (無相關公告，繼續往前)")
@@ -7549,7 +7453,7 @@ def fetch_t05st02() -> tuple:
                 pass
 
     if not all_rows:
-        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
     seasonal_rows = [r for r in all_rows
                      if r.get("typek", "").strip() not in ("emg", "rotc")
@@ -7566,10 +7470,7 @@ def fetch_t05st02() -> tuple:
                      and not r.get("name", "").strip().endswith("-創")
                      and any(k in r["desc"] for k in MONTHLY_KW)
                      and not any(x in r["desc"] for x in MONTHLY_EXCLUDE)]
-    event_rows    = [r for r in all_rows
-                     if r.get("typek", "").strip() in ("sii", "otc")
-                     and any(k in r["desc"] for k in EVENT_KW)
-                     and not any(x in r["desc"] for x in EVENT_EXCLUDE)]
+
     # Build requests session with browser cookies
     req_session = requests.Session()
     req_session.verify = False
@@ -7806,78 +7707,14 @@ def fetch_t05st02() -> tuple:
                       .drop(columns=["_has_eps"])
                       .reset_index(drop=True))
 
-    # ── 法說會 detail ──
-    event_result = []
-    if event_rows:
-        print(f"    法說會 detail: 共 {len(event_rows)} 筆...", end="", flush=True)
-        for p in event_rows:
-            code   = p["code"].replace("\xa0", "").strip()
-            date_s = p["date"].replace("/", "").replace("\xa0", "").strip()
-            time_s = p["time"].replace(":", "").replace("\xa0", "").strip()
-            text, _ = _fetch_detail(p)
-            time.sleep(0.5)
-            if not text:
-                continue
-            # 公告日（民國 YYY/MM/DD 格式，用來排除 fallback 誤抓公告日）
-            ann_roc = (f"{date_s[:3]}/{date_s[3:5]}/{date_s[5:7]}"
-                       if len(date_s) >= 7 else "")
-            ann_yyyymmdd = _roc_to_yyyymmdd(ann_roc)
-
-            # 解析預定舉辦日期（各種常見格式）
-            sched_date = ""
-            for pat in [
-                r"預定(?:舉辦)?日期[：:]\s*(\d{3}/\d{2}/\d{2})",
-                r"預定(?:舉辦)?日期[：:]\s*(\d{3}年\d{1,2}月\d{1,2}日)",
-                r"舉辦日期[：:]\s*(\d{3}/\d{2}/\d{2})",
-            ]:
-                m = re.search(pat, text)
-                if m:
-                    raw = m.group(1).strip()
-                    raw = re.sub(r"(\d{3})年(\d{1,2})月(\d{1,2})日",
-                                 lambda x: f"{x.group(1)}/{int(x.group(2)):02d}/{int(x.group(3)):02d}",
-                                 raw)
-                    sched_date = raw
-                    break
-            # fallback：掃全文所有民國日期，跳過公告日本身，取第一個不同的日期
-            if not sched_date:
-                for m in re.finditer(r"(\d{3}/\d{2}/\d{2})", text):
-                    candidate = m.group(1)
-                    if candidate != ann_roc:
-                        sched_date = candidate
-                        break
-
-            event_result.append({
-                "類型":    "法說",
-                "代號":    code,
-                "名稱":    p["name"].replace("\xa0", "").strip(),
-                "預定日":  sched_date,
-                "申請日":  ann_roc,
-                "公告時間": _fmt_announce_time(date_s, time_s),
-                "_ann_yyyymmdd": ann_yyyymmdd,
-                "宣布日股價":  None,
-                "預定日股價":  None,
-                "漲跌%":     None,
-            })
-        print(f" {len(event_result)} 筆（去重前）")
-
-    # 以 (代號, 預定日) 去重，保留第一筆
-    seen_ev = set()
-    deduped_ev = []
-    for e in event_result:
-        key = (e["代號"], e["預定日"])
-        if key not in seen_ev:
-            seen_ev.add(key)
-            deduped_ev.append(e)
-    if len(deduped_ev) < len(event_result):
-        print(f"    → 去重後 {len(deduped_ev)} 筆")
-    df_events = pd.DataFrame(deduped_ev)
-
-    return df_qtr, df_trs, df_monthly, df_events
+    return df_qtr, df_trs, df_monthly
 
 
 # ── 主流程 ──────────────────────────────────────────────────────────
 
 def main(cached_news=None, news_fetch_time: "datetime | None" = None):
+    _otc_batch_mem.clear()   # 本機模式會重複執行，每次重抓
+    mops.clear()
     roc_year, month = get_latest_month()
     print(f"\n📡 抓取民國 {roc_year} 年 {month} 月資料...\n")
 
@@ -7963,11 +7800,10 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
     df_qtr = pd.DataFrame()
     df_trs = pd.DataFrame()
     df_monthly = pd.DataFrame()
-    df_events_raw = pd.DataFrame()
     try:
-        df_t05, df_trs, df_monthly, df_events_raw = fetch_t05st02()
+        df_t05, df_trs, df_monthly = fetch_t05st02()
         if not df_t05.empty:
-            print(f"  季報 {len(df_t05)} 家，庫藏股 {len(df_trs)} 筆，月自結 {len(df_monthly)} 筆，法說會 {len(df_events_raw)} 筆\n")
+            print(f"  季報 {len(df_t05)} 家，庫藏股 {len(df_trs)} 筆，月自結 {len(df_monthly)} 筆\n")
             df_qtr = df_t05
         else:
             print("  今日重大訊息暫無季報公告\n")
@@ -8404,17 +8240,11 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
         news_analysis, news_items = fetch_daily_news_analysis()
 
     print("\n【事件日曆】")
-    # ── 法說會持久化：合併今日新公告 + 歷史 cache ──
-    cached_events = load_event_cache()
-    save_event_cache(df_events_raw, cached_events)
-    # 重新載入（今日 + 歷史，已去重），作為 fetch_event_calendar 的輸入
+    # ── 法說會持久化：最近幾天公告 + 歷史 cache ──
+    save_event_cache(conf.update(_mops_session("Mozilla/5.0"), load_event_cache(), _tw_now()))
     all_event_records = load_event_cache()
-    if all_event_records:
-        df_events_merged = pd.DataFrame(all_event_records)
-    else:
-        df_events_merged = df_events_raw if not df_events_raw.empty else pd.DataFrame()
-    print(f"  法說會總筆數（含歷史）：{len(df_events_merged)} 筆")
-    events = fetch_event_calendar(df_events_merged)
+    print(f"  法說會總筆數（含歷史）：{len(all_event_records)} 筆")
+    events = fetch_event_calendar(all_event_records)
 
     print("\n【主動ETF追蹤】")
     try:
