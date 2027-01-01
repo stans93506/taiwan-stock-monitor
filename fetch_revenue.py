@@ -1109,22 +1109,6 @@ def _is_after_close(time_str: str) -> bool:
     return int(str(time_str).zfill(6)[:4]) >= 1330
 
 
-def _count_trading_days(from_date, to_date) -> int:
-    """
-    計算 from_date（不含）到 to_date（含）之間的交易日數（只排除週六日，不排除國定假日）。
-    to_date < from_date 時回傳 0。
-    """
-    if to_date <= from_date:
-        return 0
-    count = 0
-    cur = from_date + timedelta(days=1)
-    while cur <= to_date:
-        if cur.weekday() < 5:   # 0=Mon … 4=Fri
-            count += 1
-        cur += timedelta(days=1)
-    return count
-
-
 def _is_unreflected(date_s: str, time_str: str) -> bool:
     """
     市場尚未有機會反應（未反映）判斷。
@@ -4485,7 +4469,8 @@ def fetch_investor_conf() -> list:
 
 def fetch_event_calendar(events: list) -> list:
     """
-    為法說會清單補查宣布日股價 + 預定日（或今日）股價。
+    為事件清單補查宣布日股價 + 預定日（或最近交易日）股價。
+    查到的宣布日股價會寫回 events 的「起算日」「起算價」，超過歷史股價保留天數後不必重查。
     回傳按預定日升序排列的 event list。
     """
     if not events:
@@ -4566,54 +4551,66 @@ def fetch_event_calendar(events: list) -> list:
         # 仍查不到（停牌、尚未收盤）→ 顯示 -，不拿其他日期的價格充數
         return None
 
+    known = sorted(_hist_cache)
+    holidays = set()
+    try:
+        with open("calendar_cache.json", encoding="utf-8") as f:
+            holidays = set(json.load(f).get("holidays", []))
+    except Exception:
+        pass
+
+    def _is_trading(ymd: str) -> bool:
+        """歷史股價範圍內以實際有收盤的日期為準（含颱風休市），範圍外用證交所休市日。"""
+        if known and known[0] <= ymd <= known[-1]:
+            return ymd in _hist_cache
+        d = datetime.strptime(ymd, "%Y%m%d")
+        return d.weekday() < 5 and ymd[4:] not in ("0101", "1225") and f"{d:%Y-%m-%d}" not in holidays
+
+    def _shift(ymd: str, n: int) -> str:
+        return f"{datetime.strptime(ymd, '%Y%m%d') + timedelta(days=n):%Y%m%d}"
+
+    def _base_day(ann_ymd: str, hhmm: str) -> str:
+        """起算日：13:30 前公告用前一交易日，13:30 後用當天；非交易日用前一交易日。"""
+        ymd = ann_ymd if hhmm >= "13:30" else _shift(ann_ymd, -1)
+        while not _is_trading(ymd):
+            ymd = _shift(ymd, -1)
+        return ymd
+
+    def _trading_days(start: str, end: str) -> int:
+        """start（不含）到 end（含）的交易日數"""
+        n = 0
+        while start < end:
+            start = _shift(start, 1)
+            n += _is_trading(start)
+        return n
+
     print(f"  → 整合宣布日股價...", end="", flush=True)
-    for ev in events:
-        code    = str(ev.get("代號", "")).strip()
-        ann_ymd = ev.get("_ann_yyyymmdd", "")
+    # twse_stale（非交易日或尚未入庫）時，最近收盤是 twse_data_date
+    latest_ymd = twse_data_date if (twse_stale and twse_data_date) else today_ymd
+    result = []
+    for src in events:
+        ev = dict(src)
+        code = str(ev.get("代號", "")).strip()
         sched_ymd = _roc_to_yyyymmdd(ev.get("預定日", ""))
 
-        # 預定日股價：已過/今日 → 法說會當天收盤；未來 → 今日收盤作參考
-        if sched_ymd and sched_ymd <= today_ymd:
-            batch = today_prices if sched_ymd == today_ymd else {}
-            ev["預定日股價"] = _get_price(code, sched_ymd, batch)
-            ev["_sched_price_is_today"] = False
-        else:
-            # 法說會尚未到來，顯示最近可得收盤作為參考
-            # twse_stale（非交易日）時改用最近交易日日期，避免 _get_price 因日期不符回傳 None
-            ref_ymd = twse_data_date if (twse_stale and twse_data_date) else today_ymd
-            ev["預定日股價"] = _get_price(code, ref_ymd, today_prices)
-            ev["_sched_price_is_today"] = True
+        # 預定日股價：已過/今日 → 當天收盤；未來 → 最近收盤作參考
+        end_ymd = sched_ymd if sched_ymd <= today_ymd else latest_ymd
+        ev["預定日股價"] = _get_price(code, end_ymd, {})
 
-        # 宣布日股價
-        ev["宣布日股價"]       = None
-        ev["_days_since_ann"]  = None   # 宣布→法說會（交易日）
-        ev["_days_ann_to_today"] = None # 宣布→今日（交易日），供未來法說會標注用
-        if ann_ymd and len(ann_ymd) == 8:
-            try:
-                ann_dt = datetime.strptime(ann_ymd, "%Y%m%d").date()
-                # 宣布→今日（交易日）
-                ev["_days_ann_to_today"] = _count_trading_days(ann_dt, today_d)
-                # 宣布→法說會預定日（交易日）
-                if sched_ymd and len(sched_ymd) == 8:
-                    sched_dt = datetime.strptime(sched_ymd, "%Y%m%d").date()
-                    ev["_days_since_ann"] = _count_trading_days(ann_dt, sched_dt)
-                if ann_ymd == sched_ymd:
-                    ev["宣布日股價"] = ev["預定日股價"]   # 宣布當天即法說會
-                else:
-                    ev["宣布日股價"] = _get_price(code, ann_ymd, {})
-            except Exception:
-                pass
+        base_ymd = src.get("起算日") or _base_day(ev["_ann_yyyymmdd"], ev["公告時間"][-5:])
+        ev["宣布日股價"] = src.get("起算價") or _get_price(code, base_ymd, {})
+        if ev["宣布日股價"] and base_ymd < today_ymd:
+            src["起算日"], src["起算價"] = base_ymd, ev["宣布日股價"]
+        ev["起算日"] = base_ymd
+        ev["_days"] = _trading_days(base_ymd, end_ymd)
 
-        chg = None
-        if ev.get("宣布日股價") and ev.get("預定日股價") and ev["宣布日股價"] != 0:
-            chg = round(
-                (ev["預定日股價"] - ev["宣布日股價"]) / ev["宣布日股價"] * 100, 2
-            )
-        ev["漲跌%"] = chg
+        p0, p1 = ev["宣布日股價"], ev["預定日股價"]
+        ev["漲跌%"] = round((p1 - p0) / p0 * 100, 2) if p0 and p1 else None
+        result.append(ev)
     print(" 完成")
 
-    events.sort(key=lambda e: _roc_to_yyyymmdd(e.get("預定日", "")) or "99999999")
-    return events
+    result.sort(key=lambda e: _roc_to_yyyymmdd(e.get("預定日", "")) or "99999999")
+    return result
 
 
 def build_event_row(ev: dict) -> str:
@@ -4645,24 +4642,10 @@ def build_event_row(ev: dict) -> str:
     except Exception:
         pass
 
-    # 宣佈日顯示（M/DD 淺色標記）
-    ann_disp = ""
-    ann_ymd = ev.get("_ann_yyyymmdd", "")
-    if ann_ymd and len(ann_ymd) == 8:
-        try:
-            ann_dt = datetime.strptime(ann_ymd, "%Y%m%d").date()
-            ann_disp = f"{ann_dt.month}/{ann_dt.day:02d}"
-        except Exception:
-            pass
-
-    # 從宣佈日到法說會預定日幾個交易日
-    days_n = ev.get("_days_since_ann")
-    if days_n is None:
-        days_lbl = ""
-    elif days_n == 0:
-        days_lbl = "當日"
-    else:
-        days_lbl = f"+{days_n}日"
+    # 起算日與到預定日（未來場次為最近交易日）的交易日數
+    base = ev["起算日"]
+    base_lbl = f"{int(base[4:6])}/{base[6:]}"
+    days_lbl = f"+{ev['_days']}日" if ev["_days"] else "當日"
 
     def _price_cell(v, note=""):
         note_html = (f" <span style='color:#aaa;font-size:.8rem;'>{note}</span>"
@@ -4684,30 +4667,16 @@ def build_event_row(ev: dict) -> str:
             color, sign = "var(--text)", "+"
         chg_cell = f"<td style='color:{color};font-weight:600'>{sign}{chg:.2f}%</td>"
 
-    # 預定日股價備注：
-    # - 未來法說會（今日收盤作參考）→ "+N日"（宣布到今日的交易日數），讓使用者知道已等幾個交易日
-    # - 已過/今日法說會 → "+N日"（宣布到法說會當天的交易日數）
-    if ev.get("_sched_price_is_today"):
-        td = ev.get("_days_ann_to_today")
-        if td is None:
-            sched_note = "今"
-        elif td == 0:
-            sched_note = "當日今"
-        else:
-            sched_note = f"+{td}日"
-    else:
-        sched_note = days_lbl
-
     return (
-        f"<tr>"
+        f"<tr class='evt-row' data-type='{typ}' data-ann='{html_mod.escape(ev.get('原文', ''))}'>"
         f"<td>{sched}{end_part}{days_part}</td>"
         f"<td>{type_badge}</td>"
         f"<td><b style='color:#4fc3f7'>{code}</b></td>"
         f"<td>{name}</td>"
-        + _price_cell(ev.get("宣布日股價"), ann_disp)
-        + _price_cell(ev.get("預定日股價"), sched_note)
+        + _price_cell(ev.get("宣布日股價"), base_lbl)
+        + _price_cell(ev.get("預定日股價"), days_lbl)
         + chg_cell
-        + f"<td class='evt-subj' title='{subject}'>{subject}</td>"
+        + f"<td class='evt-subj' title='{ev['公告時間']} 公告：{subject}'>{subject}</td>"
         + "</tr>"
     )
 
@@ -4749,6 +4718,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }}
     body {{ background:var(--bg); color:var(--text); font-family:'Segoe UI',sans-serif; }}
     a {{ color:var(--accent); }}
+    .evt-row {{ cursor:pointer; }}
+    .evt-ann {{ white-space:pre-wrap; overflow-wrap:anywhere; max-width:min(60rem, calc(100vw - 4rem)); position:sticky; left:0; padding:.6rem .8rem; font-size:.85rem; line-height:1.6; color:var(--text); border-left:3px solid #1f6feb; }}
     .evt-subj {{ max-width:26rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.82rem; color:var(--muted); }}
     .spo-h {{ margin:1rem 1rem .4rem; color:var(--accent); font-weight:700; }}
     .spo-note {{ margin:.8rem 1rem 0; color:var(--muted); font-size:.8rem; }}
@@ -5109,13 +5080,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="card-body py-2">
         <div class="d-flex filter-bar">
           <label style="font-size:.82rem;">類型</label>
-          <select id="evtType"><option value="">全部</option><option>法說</option><option>財報</option></select>
+          <select id="evtType"><option value="">全部</option><option>法說</option><option value="除">除權息</option></select>
           <button class="btn btn-sm btn-outline-secondary ms-3" id="evtReset">重設</button>
         </div>
       </div>
     </div>
     <div class="card">
-      <div class="card-header px-3 py-2">📅 法說會日程（{event_count} 筆）</div>
+      <div class="card-header px-3 py-2">📅 即將到來（法說 {event_count} 筆、除權息 {exright_count} 筆）
+        <span style="font-size:.78rem;color:var(--muted);margin-left:8px;">13:30 前公告從前一交易日收盤起算；除權息的漲跌未還原股利；點一下該列可看公告原文</span></div>
       <div class="card-body p-0">
         {event_content}
       </div>
@@ -5759,9 +5731,28 @@ $(document).ready(function() {{
       language: {{ search:'搜尋：', lengthMenu:'每頁 _MENU_ 筆', info:'第 _START_-_END_ 筆，共 _TOTAL_ 筆',
         paginate:{{first:'首頁',last:'末頁',next:'下頁',previous:'上頁'}}, zeroRecords:'無資料' }},
     }});
-    $('#evtType').on('change', function(){{ evtT.column(1).search(this.value).draw(); }});
-    $('#evtReset').on('click', function(){{ $('#evtType').val(''); evtT.column(1).search('').draw(); }});
+    $('#evtType').on('change', function(){{
+      var v = this.value;
+      evtT.column(1).search(v).draw();
+      $('#eventTablePast tr.evt-detail').remove();
+      $('#eventTablePast tbody tr').each(function(){{ $(this).toggle(this.dataset.type.indexOf(v) >= 0); }});
+    }});
+    $('#evtReset').on('click', function(){{ $('#evtType').val('').trigger('change'); }});
   }}
+
+  // 點列展開／收合公告原文
+  $('#eventTable, #eventTablePast').on('click', 'tr.evt-row', function(){{
+    if (String(window.getSelection())) return;   // 正在選取文字
+    var box = $('<div class="evt-ann"></div>').text(this.dataset.ann || '查無公告原文');
+    if (this.closest('table').id === 'eventTable') {{
+      var row = $('#eventTable').DataTable().row(this);
+      if (row.child.isShown()) row.child.hide(); else row.child(box).show();
+    }} else if ($(this).next().hasClass('evt-detail')) {{
+      $(this).next().remove();
+    }} else {{
+      $(this).after($('<tr class="evt-detail"><td colspan="8"></td></tr>').find('td').append(box).end());
+    }}
+  }});
 
   // ── 月自結：封存公告 toggle（全域，供 onclick 使用）──
   if ($.fn.dataTable) {{
@@ -6917,7 +6908,7 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
     if upcoming_evs:
         event_content = _evt_table(upcoming_evs, "eventTable")
     else:
-        event_content = '<div class="no-data">暫無近期法說會排程</div>'
+        event_content = '<div class="no-data">暫無近期事件</div>'
 
     if past_evs:
         past_table = _evt_table(past_evs, "eventTablePast")
@@ -7055,7 +7046,8 @@ def generate_html(df_rev: pd.DataFrame, df_qtr: pd.DataFrame,
         news_analysis=news_analysis or "<p style='color:#888;'>新聞分析載入中...</p>",
         news_count=len(news_items),
         news_rows=news_rows_html,
-        event_count=len(upcoming_evs),
+        event_count=sum(ev["類型"] == "法說" for ev in upcoming_evs),
+        exright_count=sum(ev["類型"] != "法說" for ev in upcoming_evs),
         event_content=event_content,
         etf_html=etf_html or "<div class='text-muted p-3'>ETF 資料尚未取得</div>",
         spo_new=spo_new,
@@ -8240,11 +8232,12 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
         news_analysis, news_items = fetch_daily_news_analysis()
 
     print("\n【事件日曆】")
-    # ── 法說會持久化：最近幾天公告 + 歷史 cache ──
+    # ── 法說會與除權息持久化：最近幾天公告 + 歷史 cache ──
     save_event_cache(conf.update(_mops_session("Mozilla/5.0"), load_event_cache(), _tw_now()))
     all_event_records = load_event_cache()
-    print(f"  法說會總筆數（含歷史）：{len(all_event_records)} 筆")
+    print(f"  事件總筆數（含歷史）：{len(all_event_records)} 筆")
     events = fetch_event_calendar(all_event_records)
+    save_event_cache(all_event_records)   # 存回查到的起算價
 
     print("\n【主動ETF追蹤】")
     try:
