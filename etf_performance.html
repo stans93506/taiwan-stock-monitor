@@ -23,7 +23,8 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
 .hdr-time{font-size:12px;color:var(--txt2)}
 /* chips */
 .chips-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
-.chip{display:flex;align-items:center;gap:6px;padding:5px 10px 5px 10px;background:var(--bg2);border:1px solid var(--bdr);border-radius:20px;font-size:13px;cursor:default;transition:opacity .15s}
+.chip{display:flex;align-items:center;gap:6px;padding:5px 10px 5px 10px;background:var(--bg2);border:1px solid var(--bdr);border-radius:20px;font-size:13px;cursor:pointer;transition:opacity .15s}
+.chip.pin{border-color:var(--txt)}
 .chip.off{opacity:.35}
 .chip-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}
 .chip-rm{background:none;border:none;color:var(--txt2);cursor:pointer;font-size:16px;line-height:1;padding:0 0 0 4px;margin-left:2px}
@@ -102,7 +103,7 @@ body{background:var(--bg);color:var(--txt);font-family:"Microsoft JhengHei","Pin
     </form>
     <datalist id="addList"></datalist>
   </div>
-  <div class="hdr-time">收盤資料到 2026-12-31｜來源：證交所、櫃買中心、FinMind｜更新：2027-01-01 18:16</div>
+  <div class="hdr-time">收盤資料到 2026-12-31｜來源：證交所、櫃買中心、FinMind｜更新：2027-01-01 18:43</div>
 </div>
 
 <div class="chips-row" id="chipsRow"></div>
@@ -161,8 +162,9 @@ const ETF_DATA = ETF_PERF.items.map(({s, v, ...e}) => ({
 /* ── 狀態 ─────────────────────────────────────────────────────────── */
 let activeRange = '1y';
 let chartType   = 'line';
-const MAX_SEL = 8;
-const PALETTE = ['#4a9eff', '#f0883e', '#3fb950', '#d2a8ff', '#ff7b72', '#f2cc60', '#56d4dd', '#ff9bce'];
+const MAX_SEL = 12;
+const PALETTE = ['#4a9eff', '#f0883e', '#3fb950', '#d2a8ff', '#ff7b72', '#f2cc60', '#56d4dd', '#ff9bce',
+                 '#cc33aa', '#6666ee', '#66aaaa', '#668833'];
 let activeSet   = new Set(ETF_DATA.filter(e => e.is_index || e.code === '0050').map(e => e.code));
 const colorOf   = new Map();   // ETF 代號 → 色盤顏色（依勾選順序分配，取消即釋放）
 
@@ -179,6 +181,22 @@ function syncColors() {
 }
 function selCount() { return ETF_DATA.filter(e => !e.is_index && activeSet.has(e.code)).length; }
 let mainChart   = null;
+let hoverCode = null, pinCode = null;   // 點亮的線：滑鼠移到標籤（暫時）、點標籤（固定）
+
+/* 點亮一條線：該線變粗並移到最上層，其他變淡 */
+function applyFocus() {
+  const f = hoverCode || pinCode;
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('pin', c.dataset.code === pinCode));
+  if (chartType !== 'line' || !mainChart) return;
+  const on = mainChart.data.datasets.some(ds => ds._etf.code === f);
+  for (const ds of mainChart.data.datasets) {
+    const me = on && ds._etf.code === f, w = ds._etf.is_index ? 1.5 : 2;
+    ds.borderColor = on && !me ? ds._etf.color + '30' : ds._etf.color;
+    ds.borderWidth = me ? w + 1.5 : w;
+    ds.order = me ? -1 : 0;
+  }
+  mainChart.update('none');
+}
 
 // Navigator state
 let navLeft = 0, navRight = 1;
@@ -363,6 +381,7 @@ function buildChart(sd, ed) {
         }
       }
     });
+    if (pinCode) applyFocus();
   } else {
     // 水平柱狀圖：比較各 ETF 區間總報酬
     const { labels, values, colors } = buildBarData(sd, ed);
@@ -438,7 +457,7 @@ function externalLineTooltip({ chart, tooltip }) {
   const wW   = wrap.offsetWidth;
   const TW   = 190;
   let tx = tooltip.caretX + 16;
-  let ty = Math.max(4, tooltip.caretY - 30);
+  const ty = Math.max(4, Math.min(tooltip.caretY - 30, wrap.offsetHeight - el.offsetHeight - 4));
   if (tx + TW > wW - 8) tx = tooltip.caretX - TW - 16;
   el.style.left = tx + 'px';
   el.style.top  = ty + 'px';
@@ -657,8 +676,16 @@ function renderChips() {
     </div>`;
   }
   document.getElementById('chipsRow').innerHTML = html;
+  document.querySelectorAll('.chip').forEach(chip => {
+    const c = chip.dataset.code;
+    const hover = code => e => { if (e.pointerType === 'mouse') { hoverCode = code; applyFocus(); } };
+    chip.addEventListener('pointerenter', hover(c));
+    chip.addEventListener('pointerleave', hover(null));
+    chip.addEventListener('click', () => { pinCode = pinCode === c ? null : c; applyFocus(); });
+  });
   document.querySelectorAll('.chip-rm').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', ev => {
+      ev.stopPropagation();
       const c = btn.dataset.code;
       activeSet.has(c) ? activeSet.delete(c) : activeSet.add(c);
       onSelChange();
@@ -666,7 +693,11 @@ function renderChips() {
   });
 }
 
-function onSelChange() { syncColors(); renderChips(); renderTable(); updateAll(); }
+function onSelChange() {
+  hoverCode = null;
+  if (!activeSet.has(pinCode)) pinCode = null;
+  syncColors(); renderChips(); renderTable(); updateAll(); applyFocus();
+}
 
 /* ── ETF 表格 ─────────────────────────────────────────────────────── */
 const TBL_COLS = [
