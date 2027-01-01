@@ -24,6 +24,7 @@ import time
 from requests.adapters import HTTPAdapter
 import etf_tracker
 import limit_up_tracker
+import limit_up_stats
 import daily_report
 import new_high
 import disposal
@@ -4605,7 +4606,9 @@ def fetch_event_calendar(events: list) -> list:
         ev["_days"] = _trading_days(base_ymd, end_ymd)
 
         p0, p1 = ev["宣布日股價"], ev["預定日股價"]
-        ev["漲跌%"] = round((p1 - p0) / p0 * 100, 2) if p0 and p1 else None
+        # 事後才公告（起算日晚於預定日）的漲跌沒有意義，不算
+        ev["漲跌%"] = round((p1 - p0) / p0 * 100, 2) if p0 and p1 and base_ymd <= end_ymd else None
+        ev["_late"] = base_ymd > end_ymd
         result.append(ev)
     print(" 完成")
 
@@ -4645,7 +4648,7 @@ def build_event_row(ev: dict) -> str:
     # 起算日與到預定日（未來場次為最近交易日）的交易日數
     base = ev["起算日"]
     base_lbl = f"{int(base[4:6])}/{base[6:]}"
-    days_lbl = f"+{ev['_days']}日" if ev["_days"] else "當日"
+    days_lbl = "事後公告" if ev["_late"] else f"+{ev['_days']}日" if ev["_days"] else "當日"
 
     def _price_cell(v, note=""):
         note_html = (f" <span style='color:#aaa;font-size:.8rem;'>{note}</span>"
@@ -8290,7 +8293,7 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
         print(f"  ⚠ 漲停抓取失敗：{e}")
         _lu_rows = []
     _lu_avail, _lu_history = limit_up_tracker.load_limit_up_history()
-    _limit_up_html = limit_up_tracker.generate_limit_up_html(_lu_avail, _lu_history)
+    _limit_up_html = limit_up_stats.wrap_html(limit_up_tracker.generate_limit_up_html(_lu_avail, _lu_history))
 
     print("📝 產生報表...")
     print("  [歷史月營收] 確認 cache...")
@@ -8418,6 +8421,10 @@ def main(cached_news=None, news_fetch_time: "datetime | None" = None):
         print(f"  ⚠ 新高產生失敗：{e}")
         _nh_html = "<div class='no-data'>新高資料產生失敗</div>"
     html = html.replace("<!--NEW_HIGH-->", _nh_html, 1)
+    try:
+        limit_up_stats.update(_sector_map)   # 今日行情存好後才算
+    except Exception as e:
+        print(f"  ⚠ 漲停統計失敗：{e}")
 
     print("\n【處置股】")
     try:

@@ -33,7 +33,7 @@ _TWSE_SECTOR = {
     "27":"通信網路業","28":"電子零組件業","29":"電子通路業",
     "30":"資訊服務業","31":"其他電子業","32":"文化創意業",
     "33":"農業科技業","34":"電子商務","35":"綠能環保",
-    "36":"數位雲端","37":"運動休閒","38":"居家生活","39":"其他",
+    "36":"數位雲端","37":"運動休閒","38":"居家生活","39":"其他","91":"存託憑證",
 }
 
 
@@ -98,6 +98,33 @@ def get_sector_map() -> dict:
 
     _sector_cache = mapping
     return mapping
+
+
+# ── 除權息基準價 ──────────────────────────────────────────────────────
+def fetch_ex_base(start: str, end: str = None) -> dict:
+    """{(YYYYMMDD, 代號): 減除股利參考價}（官方漲跌停價由它算出）。除權息當天行情表的漲跌不是數字（上市 0、上櫃「除息」），
+    要用這個價格當昨收。抓取失敗直接丟例外，由呼叫端下一輪重試。"""
+    end = end or start
+    out = {}
+    r = requests.get("https://www.twse.com.tw/rwd/zh/exRight/TWT49U",
+                     params={"response": "json", "startDate": start, "endDate": end},
+                     headers=_H, timeout=40, verify=False).json()
+    if r.get("stat") != "OK" and "沒有符合條件" not in str(r.get("stat")):
+        raise RuntimeError(f"TWSE 除權息：{r.get('stat')}")
+    tables = [(r, "資料日期", "股票代號", "減除股利參考價")]
+    slash = lambda d: f"{d[:4]}/{d[4:6]}/{d[6:]}"
+    r = requests.get("https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ",
+                     params={"response": "json", "startDate": slash(start), "endDate": slash(end)},
+                     headers=_H, timeout=40, verify=False).json()
+    tables += [(t, "除權息日期", "代號", "減除股利參考價") for t in r["tables"]]
+    for t, f_date, f_code, f_base in tables:
+        if not t.get("data"):
+            continue
+        i_date, i_code, i_base = (t["fields"].index(f) for f in (f_date, f_code, f_base))
+        for row in t["data"]:
+            y, m, d = re.findall(r"\d+", row[i_date])
+            out[f"{int(y) + 1911}{m}{d}", row[i_code].strip()] = _parse_float(row[i_base])
+    return out
 
 
 # ── TWSE 全股行情（OpenAPI，今日） ────────────────────────────────────
@@ -217,12 +244,21 @@ def _fetch_tpex_all(date_str: str) -> list:
     return rows
 
 
-def _is_limit_up(close: float, change: float) -> bool:
-    """漲幅 ≥ 9.5%（含因 tick 四捨五入未達整 10% 的漲停）"""
-    prev = close - change
-    if prev <= 0 or change <= 0:
+def _tick(price: float) -> float:
+    """升降單位"""
+    for top, t in ((10, 0.01), (50, 0.05), (100, 0.1), (500, 0.5), (1000, 1)):
+        if price < top:
+            return t
+    return 5
+
+
+def is_limit_up(close: float, prev: float) -> bool:
+    """收盤價等於漲停價：參考價 × 1.1，依升降單位無條件捨去"""
+    if not prev or prev <= 0:
         return False
-    return change / prev >= 0.095
+    raw = prev * 1.1
+    t = _tick(raw)
+    return abs(close - int(raw / t + 1e-6) * t) < 1e-6
 
 
 # ── TWSE 三大法人 (T86) ───────────────────────────────────────────────
@@ -645,6 +681,7 @@ def fetch_limit_up(date_str: str = None) -> list:
     tpex_stocks = _fetch_tpex_all(date_str)
     print(f"  [漲停] TWSE {len(twse_stocks)} 檔 / TPEx {len(tpex_stocks)} 檔")
 
+    ex_base = fetch_ex_base(date_str)
     twse_inst = _fetch_twse_institutional(date_str)
     tpex_inst = _fetch_tpex_institutional(date_str)
     print(f"  [法人] TWSE {len(twse_inst)} 筆 / TPEx {len(tpex_inst)} 筆")
@@ -652,9 +689,10 @@ def fetch_limit_up(date_str: str = None) -> list:
     result = []
     for market, stocks, inst in [("上市", twse_stocks, twse_inst), ("上櫃", tpex_stocks, tpex_inst)]:
         for s in stocks:
-            if not _is_limit_up(s["close"], s["change"]):
-                continue
             code = s["code"]
+            prev = ex_base.get((date_str, code)) or round(s["close"] - s["change"], 2)
+            if not is_limit_up(s["close"], prev):
+                continue
             # 只保留 4 位純數字代號（一般股票），過濾所有衍生商品/權證
             if not (code.isdigit() and len(code) == 4):
                 continue

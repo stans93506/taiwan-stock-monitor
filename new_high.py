@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 120 日新高／新低：收盤價高於（低於）前 120 個交易日的最高（最低）收盤價。
-每日行情存於 price_data/YYYYMMDD.json（{code: [收盤, 昨收, 開, 高, 低, 量(張)]}），保留 150 個交易日；
+每日行情存於 price_data/YYYYMMDD.json（{code: [收盤, 昨收, 開, 高, 低, 量(張), 均價]}），保留 150 個交易日；
 頁面點個股會由瀏覽器直接讀這些檔案畫 K 線；
 頁面左右並列最近 20 個交易日的新高股與新低股。
 """
@@ -37,7 +37,7 @@ def save_day(date_str: str, ohlc: dict) -> None:
     if not ohlc:
         return
     PRICE_DIR.mkdir(exist_ok=True)
-    data = {c: [q["close"], q["prev"], q["open"], q["high"], q["low"], round(q["vol"] / 1000)]
+    data = {c: [q["close"], q["prev"], q["open"], q["high"], q["low"], round(q["vol"] / 1000), round(q["avg"], 2)]
             for c, q in ohlc.items() if not c.startswith("0")}
     (PRICE_DIR / f"{date_str}.json").write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
     names = _load_json(NAMES_FILE, {})

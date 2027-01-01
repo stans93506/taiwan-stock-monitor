@@ -8,6 +8,8 @@ import json, re, requests
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import limit_up_tracker
+
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -95,6 +97,7 @@ def fetch_ohlc(date_str: str) -> dict:
 def _fetch_ohlc(date_str: str) -> dict:
     out = {}
     try:
+        ex_base = limit_up_tracker.fetch_ex_base(date_str)   # 除權息當天的昨收
         r = requests.get("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX",
                          params={"response": "json", "date": date_str, "type": "ALLBUT0999"},
                          headers=_H, timeout=30, verify=False).json()
@@ -117,7 +120,8 @@ def _fetch_ohlc(date_str: str) -> dict:
                     continue
                 out[code] = {"name": str(row[f["證券名稱"]]).strip(), "open": o, "close": c,
                              "high": _num(row[f["最高價"]]), "low": _num(row[f["最低價"]]),
-                             "prev": round(c - diff, 2), "avg": val / vol, "vol": vol}
+                             "prev": ex_base.get((date_str, code)) or round(c - diff, 2),
+                             "avg": val / vol, "vol": vol}
     except Exception as e:
         print(f"  [當日] TWSE 行情失敗：{e}")
         return {}
@@ -141,11 +145,12 @@ def _fetch_ohlc(date_str: str) -> dict:
                 o, c = _num(row[f["開盤"]]), _num(row[f["收盤"]])
                 vol, val = _num(row[f["成交股數"]]), _num(row[f["成交金額(元)"]])
                 diff = _num(row[f["漲跌"]])
-                if not (o and c and vol and val) or diff is None:
+                prev = ex_base.get((date_str, code)) or (None if diff is None else round(c - diff, 2))
+                if not (o and c and vol and val) or prev is None:
                     continue
                 out[code] = {"name": str(row[f["名稱"]]).strip(), "open": o, "close": c,
                              "high": _num(row[f["最高"]]), "low": _num(row[f["最低"]]),
-                             "prev": round(c - diff, 2), "avg": val / vol, "vol": vol}
+                             "prev": prev, "avg": val / vol, "vol": vol}
     except Exception as e:
         print(f"  [當日] TPEx 行情失敗：{e}")
         return {}
@@ -175,7 +180,7 @@ def _load_limit_up(day: str) -> list:
 
 
 def _is_limit_up(q: dict) -> bool:
-    return q["prev"] > 0 and q["close"] / q["prev"] - 1 >= 0.095
+    return limit_up_tracker.is_limit_up(q["close"], q["prev"])
 
 
 def _lock(q: dict) -> str:
