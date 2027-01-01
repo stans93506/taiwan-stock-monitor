@@ -1,0 +1,24 @@
+name: 凌晨收集新聞標題
+
+on:
+  workflow_dispatch:
+  schedule:   # GitHub 常延遲，所以提早並多排幾次；先啟動的會等到 02:00，晚到的過了 4 點就略過
+    - cron: '7 16 * * *'    # 台灣 00:07
+    - cron: '37 16 * * *'   # 台灣 00:37
+    - cron: '17 17 * * *'   # 台灣 01:17
+
+concurrency: news-night
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pip install requests
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          python collect_news_night.py

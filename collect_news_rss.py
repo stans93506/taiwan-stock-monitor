@@ -67,17 +67,20 @@ def fetch_site(source):
     return items, failed
 
 
-def main():
-    now = datetime.now(TW)
-    oldest = (now - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%d")
+def fetch_all():
     with ThreadPoolExecutor() as ex:
         results = list(ex.map(fetch_site, FEEDS))
+    return [x for items, _ in results for x in items], [f for _, fs in results for f in fs]
+
+
+def store(items, new_runs):
+    """併入各日期的檔案與收集紀錄，回傳新增則數。"""
+    oldest = (datetime.now(TW) - timedelta(days=KEEP_DAYS)).strftime("%Y-%m-%d")
     OUT.mkdir(exist_ok=True)
     by_day = {}
-    for items, _ in results:
-        for x in items:
-            if x["time"][:10] >= oldest:
-                by_day.setdefault(x["time"][:10], []).append(x)
+    for x in items:
+        if x["time"][:10] >= oldest:
+            by_day.setdefault(x["time"][:10], []).append(x)
     added = 0
     for day, items in by_day.items():
         path = OUT / f"{day}.jsonl"
@@ -90,12 +93,19 @@ def main():
     for p in OUT.glob("????-??-??.jsonl"):
         if p.stem < oldest:
             p.unlink()
-    failed = [f for _, fs in results for f in fs]
     # 每次執行記一筆，讓晚報看得出白天哪段時間沒收到
     log = OUT / "runs.jsonl"
     runs = [r for r in read(log) if r["time"][:10] >= oldest]
-    runs.append({"time": now.strftime("%Y-%m-%d %H:%M"), "added": added, "failed": failed})
-    write(log, runs)
+    if len(new_runs) == 1:
+        new_runs[0]["added"] = added
+    write(log, sorted(runs + new_runs, key=lambda r: r["time"]))
+    return added
+
+
+def main():
+    now = datetime.now(TW)
+    items, failed = fetch_all()
+    added = store(items, [{"time": now.strftime("%Y-%m-%d %H:%M"), "added": 0, "failed": failed}])
     print(f"新增 {added} 則，失敗 {len(failed)} 個分類")
 
 
