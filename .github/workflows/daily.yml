@@ -19,7 +19,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           case "$(TZ=Asia/Taipei date +%H)" in
-            01|12) gh workflow run news_night.yml --repo "$GITHUB_REPOSITORY" --ref main ;;
+            01) gh workflow run news_night.yml --repo "$GITHUB_REPOSITORY" --ref main ;;
           esac
 
       - name: 取得程式碼
