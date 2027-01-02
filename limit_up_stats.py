@@ -162,9 +162,12 @@ ASSETS = """
     $i('lsAll').innerHTML=D.days[0].slice(0,4)+'/'+day(D.days[0])+'～'+D.days[N-1].slice(0,4)+'/'+day(D.days[N-1])+'，共 '+N+' 個交易日、'+t.n.toLocaleString()+' 筆漲停。隔日平均：開盤 '+pct(t.o)+'、均價 '+pct(t.a)+'、收盤 '+pct(t.c)+'；勝率 '+rate(t.w)+'，續漲停率 '+rate(t.ur)+'。';
     if(chart)chart.destroy();
     var line=function(l,k,c){return {type:'line',label:l,data:byDay.map(function(x){return x[k];}),borderColor:c,backgroundColor:c,borderWidth:1.5,pointRadius:0,pointHoverRadius:4,yAxisID:'y1'};};
-    var bar=function(l,f,c){return {type:'bar',label:l,data:byDay.map(f),backgroundColor:c,stack:'n',yAxisID:'y',order:2};};
+    var bar=function(l,f,c,h){return {type:'bar',label:l,data:byDay.map(f),backgroundColor:c,hoverBackgroundColor:h,stack:'n',yAxisID:'y',order:2};};
     chart=new Chart($i('lsChart'),{data:{labels:D.days.map(day),datasets:[line('隔日開盤','o','#4fc3f7'),line('隔日均價','a','#f2cc60'),line('隔日收盤','c','#ef5350'),
-      bar('續漲停',function(x){return x.u;},'#f97316'),bar('其餘漲停',function(x){return x.n-x.u;},'#3f5f7a')]},
+      bar('續漲停',function(x){return x.u;},'#f97316','#ffc46b'),bar('其餘漲停',function(x){return x.n-x.u;},'#3f5f7a','#a5d8ff')]},
+      plugins:[{beforeDatasetsDraw:function(c){   // 滑鼠所在那天畫一條直向亮帶，長條很矮也看得出是哪一天
+        var a=c.getActiveElements();if(!a.length)return;
+        var r=c.chartArea,w=Math.max(c.scales.x.width/N,6);c.ctx.fillStyle='rgba(255,255,255,.14)';c.ctx.fillRect(a[0].element.x-w/2,r.top,w,r.bottom-r.top);}}],
       options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:'index',intersect:false},
         plugins:{legend:{labels:{color:'#ccc',boxWidth:12}},tooltip:{callbacks:{label:function(c){return c.dataset.label+' '+(c.dataset.yAxisID==='y'?c.raw+' 檔':c.raw==null?'-':(c.raw>0?'+':'')+c.raw.toFixed(2)+'%');}}}},
         scales:{x:{stacked:true,ticks:{color:'#999',maxTicksLimit:12,maxRotation:0},grid:{display:false}},
