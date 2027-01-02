@@ -10,8 +10,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write   # 啟動 news_night.yml 用
 
     steps:
+      - name: 凌晨 1 點啟動加強收集新聞標題（它自己的排程常延遲好幾小時）
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$(TZ=Asia/Taipei date +%H)" in
+            01|12) gh workflow run news_night.yml --repo "$GITHUB_REPOSITORY" --ref main ;;
+          esac
+
       - name: 取得程式碼
         uses: actions/checkout@v4
 

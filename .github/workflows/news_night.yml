@@ -1,11 +1,7 @@
 name: 凌晨收集新聞標題
 
 on:
-  workflow_dispatch:
-  schedule:   # GitHub 常延遲，所以提早並多排幾次；先啟動的會等到 02:00，晚到的過了 4 點就略過
-    - cron: '7 16 * * *'    # 台灣 00:07
-    - cron: '37 16 * * *'   # 台灣 00:37
-    - cron: '17 17 * * *'   # 台灣 01:17
+  workflow_dispatch:   # 由 daily.yml 在台灣 01:00、01:30 那兩輪啟動；先啟動的會等到 02:00，晚到的過了 4 點就略過
 
 concurrency: news-night
 
